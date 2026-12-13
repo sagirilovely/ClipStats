@@ -6,11 +6,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = SettingsStore.shared
     private let engine = MetricsEngine()
     private let monitor = ClipboardMonitor()
+    private let musicPlayer = MusicPlayer()
 
     private var statusBar: StatusBarController!
     private var panelController: ClipboardPanelController!
     private var appsController: RunningAppsPanelController!
     private var translationController: TranslationPanelController!
+    private var musicController: MusicPanelController!
     private let updateChecker = UpdateChecker.shared
     private var updatePanelController: UpdatePanelController!
     private var updateTimer: DispatchSourceTimer?
@@ -40,14 +42,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = ClipboardPanelController()
         appsController = RunningAppsPanelController()
         translationController = TranslationPanelController()
+        musicPlayer.volume = store.settings.musicVolume
+        musicController = MusicPanelController(store: store, player: musicPlayer)
+        musicController.onVisibilityChange = { [weak self] visible in
+            self?.statusBar.setPanelOpen(visible, for: visible ? .music : nil)
+        }
+        musicController.model.onPlaybackStateChange = { [weak self] playing in
+            self?.statusBar.updateMusic(playing: playing)
+        }
         updatePanelController = UpdatePanelController(checker: updateChecker, store: store)
         updateChecker.cleanUpOldDownloads()
         setUpUpdateChecking()
 
-        // 点剪贴板分段 → 剪贴板历史；点其它任意模块 → 正在运行的应用程序（自动定位并高亮对应分类）
+        // 点剪贴板分段 → 剪贴板历史；点音乐 → 播放器；点其它任意模块 → 正在运行的应用程序
         statusBar.onSegmentClick = { [weak self] kind, anchor in
             guard let self else { return }
+
+            if kind == .music {
+                self.panelController.hide()
+                self.appsController.hide()
+                self.translationController.hide()
+                self.updatePanelController.hide()
+                self.musicController.toggle(anchor: anchor)
+                return
+            }
+
+            self.musicController.hide()
             self.translationController.hide()
+            self.updatePanelController.hide()
             if kind == .clipboard {
                 self.appsController.hide()
                 self.panelController.toggle(anchor: anchor)
@@ -74,28 +96,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appsController.model.onOpenSettings = { [weak self] in
             self?.appsController.hide()
+            self?.musicController.hide()
             self?.openSettingsWindow()
         }
         appsController.model.onSwitchToClipboard = { [weak self] in
             guard let self else { return }
             self.appsController.hide()
             self.translationController.hide()
+            self.musicController.hide()
             self.panelController.show(anchor: self.statusBar.anchorFrame)
         }
         appsController.model.onOpenTranslation = { [weak self] in
             guard let self else { return }
             self.appsController.hide()
             self.panelController.hide()
+            self.musicController.hide()
             self.translationController.show(anchor: self.statusBar.anchorFrame)
         }
         panelController.model.onSwitchToRunningApps = { [weak self] in
             guard let self else { return }
             self.panelController.hide()
+            self.musicController.hide()
             self.appsController.show(anchor: self.statusBar.anchorFrame)
         }
         panelController.model.onRequestTranslation = { [weak self] in
             guard let self else { return }
             self.panelController.hide()
+            self.musicController.hide()
             self.translationController.show(anchor: self.statusBar.anchorFrame)
         }
         panelController.onVisibilityChange = { [weak self] visible in
@@ -399,6 +426,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         NSLog("%@", "DIAG integration snapshot done")
                     }
                 }
+            } else if show == "music" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self else { return }
+                    if let dir = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_DIR"],
+                       !dir.isEmpty {
+                        var folders = [dir]
+                        if let second = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_DIR_2"],
+                           !second.isEmpty {
+                            folders.append(second)
+                        }
+                        self.store.set { $0.musicFolders = folders }
+                    }
+                    if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_ONLY_PLAYING"] == "1" {
+                        self.store.set { $0.musicSegmentOnlyWhilePlaying = true }
+                    }
+                    if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_ONLY_SEGMENT"] == "1" {
+                        self.store.set { settings in
+                            for index in settings.segments.indices {
+                                settings.segments[index].enabled = settings.segments[index].kind == .music
+                            }
+                        }
+                    }
+                    if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_SEGMENT"] == "1" {
+                        self.store.set { settings in
+                            if let index = settings.segments.firstIndex(where: { $0.kind == .music }) {
+                                settings.segments[index].enabled = true
+                            }
+                        }
+                    }
+                    self.musicController.show(anchor: self.statusBar.anchorFrame)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_OPEN_FOLDER"] == "1",
+                           let folder = self.musicController.model.folderGroups.first?.folders.first {
+                            self.musicController.model.openFolder(folder)
+                        }
+                        if let search = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_SEARCH"],
+                           !search.isEmpty {
+                            self.musicController.model.searchText = search
+                        }
+                        if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_PLAY"] == "1" {
+                            self.musicController.model.playFirstTrack()
+                        }
+                        if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_QUEUE"] == "1" {
+                            let model = self.musicController.model
+                            let targets = Array(model.allTracks.dropFirst(2).prefix(2))
+                            for track in targets {
+                                model.enqueue(track)
+                            }
+                            NSLog("%@", "DIAG music queue add current=\(model.currentTrack?.title ?? "-") upNext=\(model.upNext.prefix(4).map(\.title).joined(separator: " | "))")
+                            if let firstTarget = targets.first {
+                                model.removeFromQueue(firstTarget)
+                                NSLog("%@", "DIAG music queue remove \(firstTarget.title) upNext=\(model.upNext.prefix(4).map(\.title).joined(separator: " | "))")
+                                model.enqueue(firstTarget)
+                            }
+                            if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_QUEUE_NEXT"] == "1" {
+                                let expected = model.upNext.first
+                                model.next()
+                                NSLog("%@", "DIAG music queue next expected=\(expected?.title ?? "-") current=\(model.currentTrack?.title ?? "-") upNext=\(model.upNext.prefix(3).map(\.title).joined(separator: " | "))")
+                            }
+                            if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_QUEUE_CLEAR"] == "1" {
+                                model.clearQueue()
+                                NSLog("%@", "DIAG music queue clear count=\(model.upNext.count)")
+                            }
+                            model.selectMode(.queue)
+                        }
+                        if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_CLOSE"] == "1" {
+                            self.musicController.hide()
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if let view = self.musicController.panelContentView {
+                                self.snapshot(view, to: "/tmp/shot-music.png")
+                            }
+                            self.snapshot(self.statusBar.statusView, to: "/tmp/shot-music-bar.png")
+                            let model = self.musicController.model
+                            NSLog("%@", "DIAG music roots=\(model.roots.count) tracks=\(model.allTracks.count) folders=\(model.folderGroups.count) playing=\(model.isPlaying) elapsed=\(String(format: "%.1f", model.elapsed)) duration=\(String(format: "%.1f", model.duration)) current=\(model.currentTrack?.title ?? "-")")
+                            NSLog("%@", "DIAG music queue mode=\(model.mode.rawValue) count=\(model.upNext.count) upNext=\(model.upNext.prefix(5).map(\.title).joined(separator: " | "))")
+                            NSLog("%@", "DIAG music windows=\(NSApp.windows.map { "\($0.className):\($0.isVisible):\($0.frame)" })")
+                            if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_ANIM"] == "1" {
+                                NSLog("%@", "DIAG music animation t0 \(self.statusBar.debugMusicAnimationState)")
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                                    self.snapshot(self.statusBar.statusView, to: "/tmp/shot-music-bar-1.png")
+                                    NSLog("%@", "DIAG music animation t1 \(self.statusBar.debugMusicAnimationState)")
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
+                                    self.snapshot(self.statusBar.statusView, to: "/tmp/shot-music-bar-2.png")
+                                    NSLog("%@", "DIAG music animation t2 \(self.statusBar.debugMusicAnimationState)")
+                                }
+                            }
+                            if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_PAUSE"] == "1" {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                    model.togglePlay()
+                                    NSLog("%@", "DIAG music pause playing=\(model.isPlaying) anim=\(self.statusBar.debugMusicAnimationState)")
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                        NSLog("%@", "DIAG music pause settled anim=\(self.statusBar.debugMusicAnimationState)")
+                                    }
+                                }
+                            }
+                            if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_MUSIC_QUIT"] == "1" {
+                                NSApp.terminate(nil)
+                            }
+                        }
+                    }
+                }
             } else if show == "newfile" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     guard let self else { return }
@@ -508,6 +638,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         engine.stop()
         monitor.stop()
+        musicController?.model.flushVolume()
+        musicPlayer.stop()
+        MusicLibrary.shared.saveNow()
         appsController?.hide()
         appsController?.model.cancelPendingVerifications()
         GlobalHotKeyManager.shared.unregister()
@@ -528,6 +661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.translationController.hide()
             self.panelController.hide()
             self.appsController.hide()
+            self.musicController.hide()
             self.updatePanelController.show(anchor: self.statusBar.anchorFrame)
         }
 
@@ -565,11 +699,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBar.applySettings()
         panelController.applyHeight(CGFloat(settings.clipboardPanelHeight))
+        musicController.applyHeight(CGFloat(settings.musicPanelHeight))
+        // 音量由面板即时控制、防抖落盘；只有设置里的值真正变化时才回写播放器，
+        // 否则拖动音量后紧接着的其它设置保存会把旧音量盖回去。
+        if previous == nil || previous?.musicVolume != settings.musicVolume {
+            musicPlayer.volume = settings.musicVolume
+        }
 
         if previous == nil || previous?.interfaceAppearance != settings.interfaceAppearance {
             panelController.applyAppearance(settings.interfaceAppearance)
             appsController.applyAppearance(settings.interfaceAppearance)
             translationController.applyAppearance(settings.interfaceAppearance)
+            musicController.applyAppearance(settings.interfaceAppearance)
             updatePanelController.applyAppearance(settings.interfaceAppearance)
             settingsWindow?.applyAppearance(settings.interfaceAppearance)
         }
@@ -594,6 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             GlobalHotKeyManager.shared.register(settings.hotKey) { [weak self] in
                 guard let self else { return }
                 self.appsController?.hide()
+                self.musicController?.hide()
                 self.panelController.toggle(anchor: self.statusBar.anchorFrame)
             }
         }
@@ -658,6 +800,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runningApps.target = self
         menu.addItem(runningApps)
 
+        let music = NSMenuItem(title: "音乐播放器…", action: #selector(showMusicPlayer), keyEquivalent: "")
+        music.target = self
+        menu.addItem(music)
+
         menu.addItem(.separator())
 
         let pauseTitle = store.settings.clipboardPaused ? "恢复记录" : "暂停记录"
@@ -690,13 +836,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showHistory() {
         appsController.hide()
+        musicController.hide()
         panelController.show(anchor: statusBar.anchorFrame)
     }
 
     @objc private func showRunningApps() {
         panelController.hide()
+        musicController.hide()
         appsController.model.metrics = latest
         appsController.show(anchor: statusBar.anchorFrame)
+    }
+
+    @objc private func showMusicPlayer() {
+        panelController.hide()
+        appsController.hide()
+        translationController.hide()
+        updatePanelController.hide()
+        musicController.show(anchor: statusBar.anchorFrame)
     }
 
     @objc private func togglePause() {
@@ -712,12 +868,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func checkForUpdatesFromMenu() {
         panelController.hide()
         appsController?.hide()
+        musicController?.hide()
         checkForUpdates(manual: true)
     }
 
     @objc private func openSettings() {
         panelController.hide()
         appsController?.hide()
+        musicController?.hide()
         openSettingsWindow()
     }
 

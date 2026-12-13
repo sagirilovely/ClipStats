@@ -186,6 +186,12 @@ struct SettingsView: View {
                         }
                         .font(.system(size: 12))
 
+                        HStack(spacing: 24) {
+                            Toggle("音乐模块仅在播放时显示", isOn: binding(\.musicSegmentOnlyWhilePlaying))
+                            Spacer()
+                        }
+                        .font(.system(size: 12))
+
                         Divider().opacity(0.3)
 
                         HStack(spacing: 12) {
@@ -255,7 +261,10 @@ struct SettingsView: View {
             Spacer()
 
             Picker("", selection: binding(\.segments[index].labelMode)) {
-                ForEach(SegmentLabelMode.allCases) { mode in
+                // 音乐模块没有数值可显示，选「无」会退化成 0 宽命中区，因此不提供
+                ForEach(SegmentLabelMode.allCases.filter {
+                    segment.kind != .music || $0 != .none
+                }) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
@@ -263,9 +272,17 @@ struct SettingsView: View {
             .pickerStyle(.menu)
             .frame(width: 82)
 
-            Toggle("数值", isOn: binding(\.segments[index].showText))
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+            // 音乐模块只有图标，没有数值可显示
+            if segment.kind != .music {
+                Toggle("数值", isOn: binding(\.segments[index].showText))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+            } else {
+                Text("无数值")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44)
+            }
 
             HStack(spacing: 4) {
                 Button { move(index, by: -1) } label: {
@@ -307,9 +324,12 @@ struct SettingsView: View {
                         case .text:
                             Text(segment.kind.textLabel).font(.system(size: 10.5))
                         case .none:
-                            EmptyView()
+                            // 音乐模块的实际状态栏会回落到音符图标，这里保持一致
+                            if segment.kind == .music {
+                                Image(systemName: segment.kind.symbolName).font(.system(size: 10))
+                            }
                         }
-                        if segment.showText {
+                        if segment.showText && segment.kind != .music {
                             Text(sampleText(segment.kind))
                                 .font(.system(size: 11, design: .monospaced))
                         }
@@ -339,6 +359,7 @@ struct SettingsView: View {
         case .thermal: return "62°"
         case .network: return store.settings.networkVertical ? "↑86K\n↓1.2M" : "↓1.2M ↑86K"
         case .clipboard: return "36"
+        case .music: return ""
         }
     }
 

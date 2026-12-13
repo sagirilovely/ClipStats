@@ -8,7 +8,7 @@
 
 # 🚀 ClipStats
 
-**The Ultra-Lightweight, Native macOS Menu Bar System Monitor, Privacy-First Clipboard Manager & Offline Mini Translator**  
+**The Ultra-Lightweight, Native macOS Menu Bar System Monitor, Privacy-First Clipboard Manager, Local Music Player & Offline Mini Translator**<br />
 *Apple Liquid Glass Design · Zero Accessibility Permissions · No-Xcode Build · Apple Silicon Native*
 
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-black?style=flat-square&logo=apple)](https://www.apple.com/macos/)
@@ -42,8 +42,8 @@ Mac power users and developers often struggle with two notorious menu bar issues
 1. **Menu Bar Crowding & Notch Clutter**: Running separate system monitors (like Stats or iStat Menus) and clipboard history tools (like Maccy or Paste) quickly eats up horizontal screen space. On modern MacBooks with camera notches, icons are frequently hidden or pushed offscreen.
 2. **Resource Overhead & Privacy Risks**: Many popular utility apps consume 100MB–300MB of RAM and insist on requesting intrusive **macOS Accessibility (AX)** permissions, introducing keystroke logging risks.
 
-**ClipStats was created to deliver the ultimate native 3-in-1 desktop companion:**
-- **Compact 3-in-1 Integration**: Merges comprehensive real-time system monitoring, a robust clipboard history manager, and an on-device EN ↔ ZH mini translator into a unified menu bar item compressed down to just **269pt**.
+**ClipStats was created to deliver the ultimate native 4-in-1 desktop companion:**
+- **Compact 4-in-1 Integration**: Merges comprehensive real-time system monitoring, a robust clipboard history manager, a folder-based local music player, and an on-device EN ↔ ZH mini translator into a unified menu bar item compressed down to just **269pt**.
 - **Apple Liquid Glass Aesthetic**: On macOS 26+ the clipboard / process / translation popovers call the real system `.glassEffect` (lensing, rim highlights, focus response) and the settings window uses a system glass backdrop with a light scrim; the menu bar capsule is fully self-drawn (the menu bar is already a glass layer, so nesting system glass there only samples itself) using the platform geometry — 20pt capsule, half-height radius and an inner hairline rim. Older systems fall back to an `NSVisualEffectView` composition, and "Reduce Transparency" always degrades to an opaque surface.
 - **Interactive Segments & Running Apps Inspector**: Hovering over any metric lights up an isolated subtle glow; clicking on CPU, GPU, Memory, or Network pops up an instant top-process inspector with one-click termination.
 - **Built-in Offline EN ↔ ZH Translator**: A tiny `A文` button in both panel footers opens a 344pt popover where typing on one side instantly fills the other — no browser tab, no translation app, and inference never leaves your Mac.
@@ -57,7 +57,7 @@ Mac power users and developers often struggle with two notorious menu bar issues
 
 | Feature / Metric | **ClipStats (This Project)** | **Stats** | **Maccy** | **iStat Menus** | **Paste** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Product Purpose** | **3-in-1 (Monitor + Clipboard + Translator)** | System Monitor Only | Clipboard Only | System Monitor Only | Clipboard Only |
+| **Product Purpose** | **4-in-1 (Monitor + Clipboard + Music + Translator)** | System Monitor Only | Clipboard Only | System Monitor Only | Clipboard Only |
 | **Design Language** | **Apple Liquid Glass** | Minimal Flat | Native Menu Items | Classic Skeuomorphic | Floating Card Drawer |
 | **Notch-Friendly Compactness** | **Ultra-Compact (0–20pt Spacing & Padding)** | Moderate Width | N/A | Wide Footprint | N/A |
 | **Accessibility Permission (AX)** | **❌ Zero Permissions Needed** | ❌ None | ⚠️ Required | ⚠️ Required | ⚠️ Required |
@@ -65,6 +65,7 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | **Apple Silicon SMC Thermals** | **✅ Dynamic Runtime Key Probing** | ✅ Supported | — | ✅ Supported | — |
 | **Process Inspector & Killing** | **✅ Live CPU/GPU/RAM/Net ranking + release** | ✅ Supported | — | ✅ Supported | — |
 | **Vertical Dual-Row Net Speed** | **✅ Supported (50% Space Saved)** | ✅ Supported | — | ✅ Supported | — |
+| **Local Music Playback (by folder)** | **✅ Native decoding + folder browsing + up-next queue** | — | — | — | — |
 | **Built-in EN ↔ ZH Translator** | **✅ On-device system translation (macOS 15+)** | — | — | — | — |
 | **Xcode-Free CLI Build** | **✅ Instant (Makefile + swiftc)** | ⚠️ Requires Xcode | ⚠️ Requires Xcode | ❌ Proprietary | ❌ Proprietary |
 | **Open Source & Free** | **✅ 100% MIT, zero telemetry (update check only)** | ✅ MIT License | ✅ MIT License | ❌ Paid Subscription | ❌ Paid Subscription |
@@ -126,6 +127,15 @@ Mac power users and developers often struggle with two notorious menu bar issues
 - **On-device only**: Uses Apple's `Translation` framework (macOS 15+) via `TranslationSession` and SwiftUI `.translationTask`. Models run locally — **no API key, no third-party service, no network request**.
 - **Fails loudly, never spins forever**: A missing language pack surfaces "去设置 / 重试" actions, and a 6-second watchdog turns a silent stall into an actionable timeout. The popover never takes Dock space or steals focus; `ESC` or `✕` closes it.
 
+### 7. 🎵 Local Music Player
+- **Multiple folders, classified by folder**: Add one or more music roots in the player panel; ClipStats scans them recursively and browses by **root → directory**. No artist / album / ID3 tag dependency — however you organise your folders is how you browse.
+- **Native decoding, zero third-party libraries**: Uses `AVFoundation` + Core Audio for MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC. OGG, Opus, WMA, and APE are skipped with a visible count instead of pulling in FFmpeg.
+- **Small but complete**: Play / pause / previous / next / seek / volume, auto-advance at track end, and visible errors for missing files or failed decoding. Closing the panel keeps playback running; quitting the app stops it.
+- **Up-next queue**: The `+` on any track inserts it right after the current song, even across folders. The "待播放" (Up Next) tab shows the real playback order, supports per-item removal and one-click clear, and clicking a row resumes from that track.
+- **No scan at first paint**: Scanning is stat-only (5,000 tracks in ~0.2 s); durations load lazily as rows appear and are cached to JSON, so the next open is instant.
+- **Optional menu bar entry**: A new `music.note` segment opens the player; "show only while playing" keeps it out of the menu bar when idle. While playing, the note gently bobs up and down; pausing or hiding the segment stops it immediately.
+- **Fully local**: Reads only the folders you choose — no uploads, no network, no lyrics parsing. The only network request is still the update check.
+
 ---
 
 ## <a id="showcase"></a>🖼 Visual Showcase
@@ -154,6 +164,20 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/preview-image.png" alt="Image Hover Preview" width="300" /> | <img src="docs/screenshots/preview-text.png" alt="Text Hover Preview" width="300" /> | <img src="docs/screenshots/preview-files.png" alt="File Hover Preview" width="300" /> |
 | <sub>Scaled to 360pt with true pixel dimensions in the caption</sub> | <sub>Height measured with the real font; long text ends in an ellipsis</sub> | <sub>Text files show their first lines; binaries show metadata only</sub> |
+
+---
+
+### Local Music Player
+
+| Folder-based browsing | Playback, progress & `+` to play next |
+| :---: | :---: |
+| <img src="docs/screenshots/music-folders.png" alt="Folder-based music library" width="380" /> | <img src="docs/screenshots/music-panel.png" alt="Music player panel" width="380" /> |
+| <sub>Multiple roots, drill-down by directory, no tag dependency, lazy durations</sub> | <sub>Click + to insert right after the current track; draggable progress, volume and current-track highlight</sub> |
+
+| Up-next queue (remove / clear) | Menu bar entry (note gently bobs while playing) |
+| :---: | :---: |
+| <img src="docs/screenshots/music-queue.png" alt="Up-next queue" width="380" /> | <img src="docs/screenshots/statusbar-music.png" alt="Menu bar music entry" width="380" /> |
+| <sub>Shows the real playback order; click a row to continue from that track</sub> | <sub>Can be limited to "only while playing" so it yields menu bar space when idle</sub> |
 
 ---
 
@@ -269,6 +293,7 @@ flowchart TD
         NSPaste["NSPasteboard Service"]
         CarbonKey["Carbon EventHotKey API"]
         TranslateKit["Translation Framework (macOS 15+)"]
+        AVF["AVFoundation / Core Audio"]
     end
 
     subgraph Engine["Background Metric Engine (Utility QoS)"]
@@ -292,6 +317,12 @@ flowchart TD
         ClipPanel["ClipboardPanelView\n(SwiftUI Responsive Card Panel)"]
         SettingsWin["SettingsWindowController\n(Liquid Glass Preferences Window)"]
         TranslatePanel["TranslationPanelView\n(EN ↔ ZH Mini Popover)"]
+        MusicPanel["MusicPanelView\n(Folder browsing / Player)"]
+    end
+
+    subgraph Music["Local Music (AVFoundation)"]
+        MusicLib["MusicLibrary\nFolder scan / JSON cache / Lazy durations"]
+        MusicPlayer["MusicPlayer\nAVPlayer queue & progress"]
     end
 
     MachHost --> CPUReader & MemReader
@@ -312,6 +343,11 @@ flowchart TD
     CarbonKey -.->|Trigger ⌥⌘V| ClipPanel
     StatusItem -.->|Click Badge| ClipPanel
     TranslateKit -->|On-device Inference| TranslatePanel
+    AVF --> MusicPlayer
+    MusicLib -->|Folder tree| MusicPanel
+    MusicPlayer -->|Playback state / progress| MusicPanel
+    MusicPanel -->|play / pause / seek| MusicPlayer
+    StatusItem -.->|Music Segment| MusicPanel
     ClipPanel -.->|A文 Button| TranslatePanel
     AppsPanel -.->|A文 Button| TranslatePanel
     SettingsWin -.->|Apply Configuration| StatusItem & MetricsEng
@@ -329,6 +365,21 @@ flowchart TD
 | **Network Speed** | `sysctl(NET_RT_IFLIST2)` parsing `if_msghdr2` | Reads 64-bit `ifi_ibytes` / `ifi_obytes` per interface. Sampling deltas avoid counter wrapping on gigabit networks. |
 | **Hardware Thermals**| IOKit `AppleSMC` connection (`IOServiceOpen`) | **Adaptive Dynamic Key Discovery**: Probes and categorizes available sensors at launch, eliminating M-series sensor key breakage. |
 | **Running Apps** | `libproc` (`proc_listpids`, `proc_pidinfo`) | High-speed process sampling with `NSRunningApplication` high-res Retina icon resolution. |
+| **Local Music** | `AVPlayer` + `FileManager.enumerator` + JSON cache | Stat-only folder scan grouped by directory; lazy durations with at most 3 concurrent loads and a 15-second watchdog so a slow network volume cannot stall the queue. |
+
+---
+
+### How Local Music Playback Works
+
+| Stage | Approach | Engineering Consideration |
+| :--- | :--- | :--- |
+| **Folder scan** | `FileManager.enumerator` + an extension allow-list | Stat-only; 5,000 tracks in ~0.2 s. Skips hidden files, package descendants, symlinks, and unsupported formats. |
+| **Folder grouping** | Group by the relative parent directory | No ID3 / artist / album dependency. Multiple roots stay separated; files directly in a root go to "根目录". |
+| **Durations** | Lazy `AVURLAsset` load + JSON cache | Read only when a row appears; at most 3 concurrent loads with a 15-second watchdog so one stalled network volume cannot block every later row. |
+| **Playback** | `AVPlayer` + sequential queue | MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC; auto-advance at track end, stop at the end of the queue, visible errors for missing or undecodable files. |
+| **Up-next** | `queue` + `queueIndex`; `+` inserts at `queueIndex + 1` | Shares the same queue as previous / next, so an inserted track plays next. A track already in the queue is moved instead of duplicated; remove / clear only affect entries after the current one. |
+| **Menu bar animation** | 20 fps `Timer` + cached tinted bitmaps while playing | The note bobs by about 1.1pt. Stops immediately on pause, hidden music segment, or Reduce Motion; tinting is cached so each frame avoids `lockFocus`. |
+| **Privacy** | Read-only local folders | No uploads, no network, no lyrics. The update check remains the only network request. |
 
 ---
 
@@ -352,7 +403,7 @@ flowchart TD
 2. **SHA-256 Content Deduplication**
    - Computes SHA-256 digests via Apple's `CryptoKit` to index only unique records.
 3. **100% Local Storage, Nothing Uploaded**
-   - Stored strictly in `~/Library/Application Support/ClipStats/clipboard.db`. No telemetry, no analytics; the EN ↔ ZH translator likewise runs entirely on the system framework, locally.
+   - Stored strictly in `~/Library/Application Support/ClipStats/clipboard.db`; the music index and duration cache live next to it in `music-library.json`. No telemetry, no analytics; the EN ↔ ZH translator likewise runs entirely on the system framework, locally.
 4. **The Only Network Request: Update Check**
    - Once at launch and once every 24 hours the app asks GitHub for the latest release (`releases/latest`). It reads **only the version tag, download URL, and release notes** — never clipboard content, device identifiers, or usage data.
    - You can switch it off in **Settings › About › Software Updates**; a manual "Check for Updates" is then the only thing that goes online. No other network code exists in the project.
@@ -386,6 +437,18 @@ CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=translate CLIPSTATS_DIAG_TRANSLATE_TEXT=use
 
 # 7. Open the update popover and run one check (fake an older version / force the rate-limit fallback)
 CLIPSTATS_FAKE_VERSION=1.0.0 CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=update ./build/ClipStats.app/Contents/MacOS/ClipStats
+
+# 8. Open the music panel, scan a folder, play the first track, and capture /tmp/shot-music.png
+CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=music \
+CLIPSTATS_DIAG_MUSIC_DIR="$HOME/Music" CLIPSTATS_DIAG_MUSIC_PLAY=1 \
+./build/ClipStats.app/Contents/MacOS/ClipStats
+
+# 8.1 Add two tracks to the up-next queue and switch to the queue tab.
+#     CLIPSTATS_DIAG_MUSIC_ANIM=1 also captures two menu bar frames to verify the bobbing animation.
+CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=music \
+CLIPSTATS_DIAG_MUSIC_DIR="$HOME/Music" CLIPSTATS_DIAG_MUSIC_PLAY=1 \
+CLIPSTATS_DIAG_MUSIC_QUEUE=1 CLIPSTATS_DIAG_MUSIC_ANIM=1 \
+./build/ClipStats.app/Contents/MacOS/ClipStats
 ```
 
 ---
@@ -395,7 +458,7 @@ CLIPSTATS_FAKE_VERSION=1.0.0 CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=update ./build
 <details>
 <summary><b>Q1: How does ClipStats compare to running Stats alongside Maccy?</b></summary>
 <p>
-Previously, users had to run separate apps for system monitoring and clipboard history, wasting 150MB+ of memory and crowding the menu bar (often getting hidden under MacBook camera notches). ClipStats unifies all three capabilities in a single 269pt menu bar slot with Apple Liquid Glass styling, uses less than 25MB RAM, and requires no Accessibility permissions.
+Previously, users had to run separate apps for system monitoring and clipboard history, wasting 150MB+ of memory and crowding the menu bar (often getting hidden under MacBook camera notches). ClipStats unifies monitoring, clipboard, local music, and translation in a single 269pt menu bar slot with Apple Liquid Glass styling, uses less than 25MB RAM, and requires no Accessibility permissions.
 </p>
 </details>
 
@@ -438,6 +501,13 @@ First make sure the extension is enabled: **Settings › Integration** should re
 <summary><b>Q5: Does the mini translator need a network connection or a paid API?</b></summary>
 <p>
 Neither. It uses Apple's built-in <code>Translation</code> framework (macOS 15+) and runs the language model locally — no API key, no quota, no telemetry. Before first use you need to download the EN ↔ ZH language pack once from <b>System Settings › General › Language &amp; Region › Translation Languages</b> (roughly 150MB); after that translation stays fully offline. If the pack is missing the popover says so and offers "去设置 / 重试", and a 6-second watchdog reports a timeout instead of spinning forever. On macOS 13 / 14 the popover explains that a newer system is required, and the rest of the app is unaffected.
+</p>
+</details>
+
+<details>
+<summary><b>Q7: Which audio formats does the music player support? Do I need to import a library?</b></summary>
+<p>
+No import step. Add one or more local folders from the player's <b>…</b> menu; ClipStats scans them recursively and classifies tracks by folder. Native decoding covers MP3, M4A, AAC, ALAC, WAV, AIFF, CAF, and FLAC. OGG, Opus, WMA, and APE are skipped and counted in the summary because macOS has no decoder for them. No artist / album tag parsing and no lyrics.
 </p>
 </details>
 

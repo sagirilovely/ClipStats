@@ -4,7 +4,7 @@ import Combine
 // MARK: - 状态栏模块
 
 enum SegmentKind: String, CaseIterable, Codable, Identifiable, Hashable {
-    case cpu, gpu, memory, thermal, network, clipboard
+    case cpu, gpu, memory, thermal, network, clipboard, music
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum SegmentKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .thermal: return "温度"
         case .network: return "网速"
         case .clipboard: return "剪贴板"
+        case .music: return "音乐"
         }
     }
 
@@ -27,6 +28,7 @@ enum SegmentKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .thermal: return "thermometer.medium"
         case .network: return "network"
         case .clipboard: return "doc.on.clipboard"
+        case .music: return "music.note"
         }
     }
 
@@ -39,6 +41,7 @@ enum SegmentKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .thermal: return "温度"
         case .network: return "网速"
         case .clipboard: return "剪贴板"
+        case .music: return "音乐"
         }
     }
 
@@ -50,6 +53,7 @@ enum SegmentKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .thermal: return "CPU / GPU 温度"
         case .network: return "实时下载 / 上传速度"
         case .clipboard: return "打开剪贴板历史"
+        case .music: return "打开本地音乐播放器"
         }
     }
 }
@@ -263,6 +267,15 @@ struct AppSettings: Codable {
     /// 启动后 / 每 24 小时自动向 GitHub 查询一次新版本（唯一的网络请求，可关闭）
     var autoCheckUpdates: Bool = true
 
+    // 音乐
+    /// 用户选择的音乐根目录（可多个），扫描结果缓存在 Application Support
+    var musicFolders: [String] = []
+    /// 播放器音量（0–1），独立于系统音量
+    var musicVolume: Double = 0.7
+    /// 菜单栏音乐模块只在正在播放时显示
+    var musicSegmentOnlyWhilePlaying: Bool = false
+    var musicPanelHeight: Double = 520
+
     // 系统
     var launchAtLogin: Bool = false
     var hotKey: HotKeyConfig? = .optionCommandV
@@ -293,6 +306,10 @@ struct AppSettings: Codable {
         clipboardPanelHeight = (try? c.decodeIfPresent(Double.self, forKey: .clipboardPanelHeight)) ?? d.clipboardPanelHeight
         launchAtLogin = (try? c.decodeIfPresent(Bool.self, forKey: .launchAtLogin)) ?? d.launchAtLogin
         autoCheckUpdates = (try? c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates)) ?? d.autoCheckUpdates
+        musicFolders = (try? c.decodeIfPresent([String].self, forKey: .musicFolders)) ?? d.musicFolders
+        musicVolume = (try? c.decodeIfPresent(Double.self, forKey: .musicVolume)) ?? d.musicVolume
+        musicSegmentOnlyWhilePlaying = (try? c.decodeIfPresent(Bool.self, forKey: .musicSegmentOnlyWhilePlaying)) ?? d.musicSegmentOnlyWhilePlaying
+        musicPanelHeight = (try? c.decodeIfPresent(Double.self, forKey: .musicPanelHeight)) ?? d.musicPanelHeight
         hotKey = (try? c.decodeIfPresent(HotKeyConfig.self, forKey: .hotKey)) ?? d.hotKey
         normalize()
     }
@@ -309,6 +326,12 @@ struct AppSettings: Codable {
             result.append(SegmentConfig(kind: kind, enabled: false))
         }
         segments = result
+        // 音乐模块没有数值，也没有 0 宽的「无」标签模式，统一回落成图标
+        for index in segments.indices where segments[index].kind == .music {
+            if segments[index].labelMode == .none {
+                segments[index].labelMode = .symbol
+            }
+        }
         metricsInterval = min(max(metricsInterval, 0.5), 10)
         thermalInterval = min(max(thermalInterval, 1), 30)
         clipboardPollInterval = min(max(clipboardPollInterval, 0.2), 5)
@@ -319,6 +342,26 @@ struct AppSettings: Codable {
         appearance.segmentSpacing = min(max(appearance.segmentSpacing, 5), 20)
         clipboardPanelHeight = min(max(clipboardPanelHeight, 300), 900)
         barFontSize = min(max(barFontSize, 10), 16)
+        // 音乐库：去重并按标准路径保存；不存在/临时离线的目录也保留，等重新挂载后仍可扫描
+        var seenFolders = Set<String>()
+        musicFolders = musicFolders.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            // 统一成真实路径：/tmp、/var 等是符号链接，枚举结果与用户选择的写法可能不一致
+            let path = PathCanonical.resolve(trimmed)
+            guard !path.isEmpty, !seenFolders.contains(path) else { return nil }
+            seenFolders.insert(path)
+            return path
+        }
+        // 去掉被其它根目录包含的子目录：否则同一批曲目会被枚举两遍
+        let orderedFolders = musicFolders
+        musicFolders = orderedFolders.filter { path in
+            !orderedFolders.contains { other in
+                other != path && path.hasPrefix(other + "/")
+            }
+        }
+        musicVolume = min(max(musicVolume, 0), 1)
+        musicPanelHeight = min(max(musicPanelHeight, 320), 900)
     }
 }
 

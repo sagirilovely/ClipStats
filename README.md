@@ -8,8 +8,8 @@
 
 # 🚀 ClipStats
 
-**极致轻量、原汁原味的 macOS 菜单栏系统监控、原生剪贴板管家与随身英汉小翻译**  
-*The Ultra-Lightweight, Native macOS Menu Bar System Monitor & Privacy-First Clipboard Manager.*
+**极致轻量、原汁原味的 macOS 菜单栏系统监控、原生剪贴板管家、本地音乐播放器与随身英汉小翻译**<br />
+*The Ultra-Lightweight Native macOS Monitor, Clipboard Manager, Local Music Player & Offline Translator.*
 
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-black?style=flat-square&logo=apple)](https://www.apple.com/macos/)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20(M1%2FM2%2FM3%2FM4)%20%7C%20Intel-007AFF?style=flat-square)](https://github.com/sagirilovely/ClipStats/releases)
@@ -42,8 +42,8 @@
 1. **菜单栏过于臃肿**：既要开启系统监控（如 Stats / iStat Menus），又要运行剪贴板工具（如 Maccy / Paste），再加上其他常驻图标，菜单栏空间捉襟见肘，在 MacBook 的刘海屏下甚至被强制遮挡。
 2. **后台开销与权限侵入**：很多工具动辄占用数百 MB 内存，且必须索取危险的**系统辅助功能（Accessibility）**权限，存在潜在的按键记录与隐私泄露风险。
 
-**ClipStats 的诞生，就是为了提供终极的「三合一」原生体验：**
-- **合三为一，极致精巧**：将「系统性能监控」「剪贴板历史」与「英汉小翻译」深度凝结在一枚精炼的菜单栏分段中，状态栏宽度压榨至仅 **269pt**。
+**ClipStats 的诞生，就是为了提供终极的「四合一」原生体验：**
+- **四合为一，极致精巧**：将「系统性能监控」「剪贴板历史」「本地音乐播放」与「英汉小翻译」深度凝结在一枚精炼的菜单栏分段中，状态栏宽度压榨至仅 **269pt**。
 - **苹果液态玻璃（Liquid Glass）视觉**：macOS 26 起，剪贴板 / 进程 / 翻译浮窗直接调用系统 `.glassEffect`（真实折射、边缘高光与焦点感知），设置窗口使用系统玻璃底 + 轻遮罩；菜单栏胶囊则完全自绘（菜单栏本身已是玻璃层，再嵌系统玻璃只会采样到自己），按系统规范对齐 20pt 胶囊 / 半高圆角 / 内侧 hairline 高光。旧系统自动回落到 `NSVisualEffectView` 组合，开启「降低透明度」时一律退回不透明底。
 - **独立分段悬停与进程分类面板**：鼠标悬停在 CPU / GPU / 内存 / 网络上独立亮起高光，点击即可直达对应的分类运行进程列表并支持一键终止高耗能进程。
 - **自带离线英汉小翻译**：剪贴板与进程面板底栏各有一枚 `A文` 按钮，随手点开就能「填一侧、翻另一侧」，写变量名时不必再切到浏览器或翻译 App，推理全程在本机完成。
@@ -56,7 +56,7 @@
 
 | 对比维度 | **ClipStats (本项目)** | **Stats** | **Maccy** | **iStat Menus** | **Paste** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **产品定位** | **监控 + 剪贴板 + 小翻译 三合一** | 仅系统监控 | 仅剪贴板历史 | 仅系统监控 | 仅剪贴板历史 |
+| **产品定位** | **监控 + 剪贴板 + 音乐 + 小翻译 四合一** | 仅系统监控 | 仅剪贴板历史 | 仅系统监控 | 仅剪贴板历史 |
 | **设计风格** | **Apple 液态玻璃 (Liquid Glass)** | 简约扁平 | 原生菜单项 | 传统拟物 | 底部卡片浮窗 |
 | **刘海屏优化** | **极度紧凑 (间距 5–20pt / 内边距 0–20pt 微调)** | 较占空间 | 不显示监控 | 较占空间 | 不显示监控 |
 | **辅助功能权限 (AX)** | **❌ 零权限要求 (更安全)** | ❌ 不需要 | ⚠️ 需要辅助功能 | ⚠️ 需要辅助功能 | ⚠️ 需要辅助功能 |
@@ -64,6 +64,7 @@
 | **Apple Silicon SMC 温度** | **✅ 运行时动态自适应枚举** | ✅ 支持 | — | ✅ 支持 | — |
 | **运行进程列表与管理** | **✅ 实时 CPU/GPU/内存/网络排序 + 释放** | ✅ 支持 | — | ✅ 支持 | — |
 | **网速垂直双行布局** | **✅ 支持 (节约 50% 宽度)** | ✅ 支持 | — | ✅ 支持 | — |
+| **本地音乐播放（按文件夹）** | **✅ 系统原生解码 + 文件夹分类 + 待播放队列** | — | — | — | — |
 | **内置英汉速查翻译** | **✅ 系统离线翻译 (macOS 15+)** | — | — | — | — |
 | **免 Xcode 快速构建** | **✅ 纯命令行 (Makefile + swiftc)** | ⚠️ 依赖 Xcode | ⚠️ 依赖 Xcode | ❌ 闭源商业软件 | ❌ 闭源商业软件 |
 | **开源免费与隐私** | **✅ 100% MIT 开源，零遥测（仅查版本号）** | ✅ MIT 开源 | ✅ MIT 开源 | ❌ 付费订阅 | ❌ 付费订阅 |
@@ -125,6 +126,15 @@
 - **系统原生离线推理**：调用 macOS 15 起的 Apple `Translation` 框架（`TranslationSession` + SwiftUI `.translationTask`），语言模型在本机运行，**零 API Key、零第三方服务、零网络请求**。
 - **失败可见，而不是无声转圈**：语言包未安装时直接给出「去设置 / 重试」，6 秒无响应即报超时；浮窗不进 Dock、不抢焦点，`ESC` 或 `✕` 即刻收起。
 
+### 7. 🎵 本地音乐播放器 (Local Music Player)
+- **多个本地文件夹，按文件夹分类**：在播放器面板里一次添加多个音乐根目录，递归扫描后按「根目录 → 目录」两级浏览；不依赖歌手 / 专辑 / ID3 标签，文件夹怎么放就怎么听。
+- **系统原生解码，零第三方库**：直接走 `AVFoundation` + Core Audio，支持 MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC；OGG、Opus、WMA、APE 等系统不支持的格式会跳过并提示数量，不引入 FFmpeg。
+- **轻量但完整**：播放 / 暂停 / 上一首 / 下一首 / 进度拖动 / 音量，播完自动下一首；文件丢失或解码失败会在面板内给出可见提示。关闭面板继续播放，退出 App 才停止。
+- **待播放列表**：任意曲目左侧的 `+` 会把它插到当前曲目的下一首，跨文件夹点歌也能立刻接上；「待播放」页签展示真实播放顺序，可逐条移除或一键清空，点列表里的曲目会从该首继续播放。
+- **首屏不扫盘**：扫描只做 stat 级操作（5000 首约 0.2 秒），时长在行出现时按需读取并写入 JSON 缓存；下次打开直接复用，不阻塞启动。
+- **菜单栏入口可选**：新增「音乐」状态栏分段，点击即开播放器；可设置「仅播放时显示」，未播放时不占菜单栏宽度。播放时菜单栏音符会轻轻上下浮动，暂停或隐藏音乐分段立即停下。
+- **全程本地**：只读你指定的文件夹，不上传曲目、不联网、不解析歌词；唯一网络请求仍然只是检查更新。
+
 ---
 
 ## <a id="showcase"></a>🖼 界面与视觉展示
@@ -153,6 +163,20 @@
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/preview-image.png" alt="悬停图片预览" width="300" /> | <img src="docs/screenshots/preview-text.png" alt="悬停文本预览" width="300" /> | <img src="docs/screenshots/preview-files.png" alt="悬停文件预览" width="300" /> |
 | <sub>原图按比例缩到 360pt 内，标注真实像素尺寸</sub> | <sub>高度按真实字体测量，长文本以省略号收尾</sub> | <sub>文本文件显示前几行；图片、PDF 只显示文件信息</sub> |
+
+---
+
+### 本地音乐播放器
+
+| 按文件夹分类浏览 | 播放、进度与 `+` 加入下一首 |
+| :---: | :---: |
+| <img src="docs/screenshots/music-folders.png" alt="音乐文件夹分类" width="380" /> | <img src="docs/screenshots/music-panel.png" alt="音乐播放器面板" width="380" /> |
+| <sub>多个根目录、按目录下钻；不依赖标签，时长懒加载</sub> | <sub>曲目左侧点 + 插到下一首；进度拖动、音量与当前曲目高亮</sub> |
+
+| 待播放列表（可移除 / 清空） | 菜单栏音乐入口（播放中音符轻微浮动） |
+| :---: | :---: |
+| <img src="docs/screenshots/music-queue.png" alt="待播放列表" width="380" /> | <img src="docs/screenshots/statusbar-music.png" alt="菜单栏音乐入口" width="380" /> |
+| <sub>按真实播放顺序展示，点某一首从该首继续</sub> | <sub>可设为「仅播放时显示」，未播放时自动让出菜单栏空间</sub> |
 
 ---
 
@@ -268,6 +292,7 @@ flowchart TD
         NSPaste["NSPasteboard 系统服务"]
         CarbonKey["Carbon EventHotKey 系统接口"]
         TranslateKit["Translation 框架 (macOS 15+)"]
+        AVF["AVFoundation / Core Audio"]
     end
 
     subgraph Engine["后台动力引擎 (Utility / Background QoS)"]
@@ -291,6 +316,12 @@ flowchart TD
         ClipPanel["ClipboardPanelView\n(SwiftUI 剪贴板历史卡片面板)"]
         SettingsWin["SettingsWindowController\n(液态玻璃与多选项卡配置窗口)"]
         TranslatePanel["TranslationPanelView\n(英汉互译迷你浮窗)"]
+        MusicPanel["MusicPanelView\n(文件夹分类 / 播放器面板)"]
+    end
+
+    subgraph Music["本地音乐 (AVFoundation)"]
+        MusicLib["MusicLibrary\n文件夹扫描 / JSON 缓存 / 时长懒加载"]
+        MusicPlayer["MusicPlayer\nAVPlayer 队列与进度"]
     end
 
     MachHost --> CPUReader & MemReader
@@ -311,6 +342,11 @@ flowchart TD
     CarbonKey -.->|⌥⌘V 呼出| ClipPanel
     StatusItem -.->|点击表盘徽章| ClipPanel
     TranslateKit -->|本机离线推理| TranslatePanel
+    AVF --> MusicPlayer
+    MusicLib -->|文件夹树| MusicPanel
+    MusicPlayer -->|播放状态 / 进度| MusicPanel
+    MusicPanel -->|play / pause / seek| MusicPlayer
+    StatusItem -.->|音乐分段| MusicPanel
     ClipPanel -.->|A文 按钮| TranslatePanel
     AppsPanel -.->|A文 按钮| TranslatePanel
     SettingsWin -.->|动态偏好应用| StatusItem & MetricsEng
@@ -328,6 +364,21 @@ flowchart TD
 | **实时网速** | `sysctl(NET_RT_IFLIST2)` 解析 `if_msghdr2` | 遍历网络接口的 64 位 `ifi_ibytes` / `ifi_obytes`。采样周期算差分，支持高并发千兆网络不溢出。 |
 | **芯片温度** | IOKit `AppleSMC` 用户态通道 (`IOServiceOpen`) | **创新型动态自适应扫描枚举**：启动时自动探测 M 系列芯片多达数十种温控键，彻底摆脱写死键名造成的读取失败。 |
 | **运行进程** | `libproc` (`proc_listpids`, `proc_pidinfo`) | 高效遍历系统活跃进程与内存/CPU消耗，使用 `NSRunningApplication` 提取 Retina 图标。 |
+| **本地音乐** | `AVPlayer` + `FileManager.enumerator` + JSON 缓存 | 只做 stat 级扫描并按文件夹分组；时长按需读取，最多 3 个并发，15 秒看门狗避免网络卷拖死队列。 |
+
+---
+
+### 本地音乐播放的实现要点
+
+| 环节 | 做法 | 设计考量 |
+| :--- | :--- | :--- |
+| **文件夹扫描** | `FileManager.enumerator` + 扩展名白名单 | 只做 stat 级读取，5000 首约 0.2 秒；跳过隐藏文件、包内内容、符号链接与系统不支持的格式。 |
+| **文件夹分类** | 按相对路径的父目录分组 | 不依赖 ID3 / 歌手 / 专辑标签；多个根目录按根分组，根下直接放的曲子归入「根目录」。 |
+| **时长** | `AVURLAsset` 懒加载 + JSON 缓存 | 行出现时才读，最多 3 个并发，15 秒看门狗防止网络卷卡死整条队列。 |
+| **播放** | `AVPlayer` + 顺序队列 | 支持 MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC；播完自动下一首，队尾停下，文件丢失或解码失败给出错误提示。 |
+| **待播放** | `queue` + `queueIndex`，`+` 插到 `queueIndex + 1` | 与上一首/下一首共用同一队列，插入即下一首；同一首已在队列中时移动而不是复制；移除/清空只作用于当前曲目之后。 |
+| **菜单栏动画** | 播放时 20fps `Timer` + 缓存着色位图 | 音符上下浮动约 1.1pt；暂停、隐藏音乐分段或系统「减弱动态效果」时立即停，符号位图只着色一次，避免每帧 `lockFocus`。 |
+| **隐私** | 只读本地文件夹 | 不上传曲目、不联网、不解析歌词；唯一网络请求仍是检查更新。 |
 
 ---
 
@@ -351,7 +402,7 @@ flowchart TD
 2. **SHA-256 去重与存储优化**
    - 采用 Apple `CryptoKit` 对文本和图片进行 SHA-256 哈希计算，仅记录唯一快照，重复复制自动提权置顶。
 3. **100% 本地数据，内容不外传**
-   - 数据库存储在本地沙盒目录 `~/Library/Application Support/ClipStats/clipboard.db`，项目无任何网络请求代码，支持离线绝对隔离；英汉翻译同样只调用系统框架在本机推理。
+   - 数据库存储在本地沙盒目录 `~/Library/Application Support/ClipStats/clipboard.db`，音乐库索引与时长缓存在同目录的 `music-library.json`；项目无任何网络请求代码，支持离线绝对隔离；英汉翻译同样只调用系统框架在本机推理。
 4. **唯一的网络请求：检查更新**
    - 启动后与每 24 小时向 GitHub 查询一次最新版本号（`releases/latest`），**只读取版本号、安装包地址与更新说明**，不上传剪贴板内容、设备标识或任何使用数据。
    - 该请求可在「设置 › 关于 › 软件更新」中随时关闭；手动点击「检查更新」才会立即发起。除此之外项目没有任何其他网络请求代码。
@@ -385,6 +436,17 @@ CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=translate CLIPSTATS_DIAG_TRANSLATE_TEXT=use
 
 # 7. 打开更新面板并检查一次（伪造旧版本 / 强制走限流兜底路径 / 指定安装包落地目录）
 CLIPSTATS_FAKE_VERSION=1.0.0 CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=update ./build/ClipStats.app/Contents/MacOS/ClipStats
+
+# 8. 打开音乐面板、扫描指定文件夹并播放第一首（截图写入 /tmp/shot-music.png）
+CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=music \
+CLIPSTATS_DIAG_MUSIC_DIR="$HOME/Music" CLIPSTATS_DIAG_MUSIC_PLAY=1 \
+./build/ClipStats.app/Contents/MacOS/ClipStats
+
+# 8.1 自动加入两首到待播放并切到「待播放」页签；ANIM 会连拍两帧菜单栏验证动画
+CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=music \
+CLIPSTATS_DIAG_MUSIC_DIR="$HOME/Music" CLIPSTATS_DIAG_MUSIC_PLAY=1 \
+CLIPSTATS_DIAG_MUSIC_QUEUE=1 CLIPSTATS_DIAG_MUSIC_ANIM=1 \
+./build/ClipStats.app/Contents/MacOS/ClipStats
 ```
 
 ---
@@ -394,7 +456,7 @@ CLIPSTATS_FAKE_VERSION=1.0.0 CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=update ./build
 <details>
 <summary><b>Q1: ClipStats 与 Stats、iStat Menus 或 Maccy 相比有何核心优势？</b></summary>
 <p>
-大多数用户以前必须同时运行一个系统监控软件（如 Stats）和一个剪贴板管理工具（如 Maccy）。不仅各占几十到上百兆内存，还在 MacBook 刘海屏下把菜单栏挤满。ClipStats 独创「三合一」设计，在仅 260~270pt 的极窄宽度内优雅融合了这三项能力，采用 Apple 液态玻璃拟物美学，内存占用不到 25MB，且完全不需要辅助功能权限。
+大多数用户以前必须同时运行一个系统监控软件（如 Stats）、一个剪贴板管理工具（如 Maccy），再外加一个本地播放器。不仅各占几十到上百兆内存，还在 MacBook 刘海屏下把菜单栏挤满。ClipStats 独创「四合一」设计，在仅 260~270pt 的极窄宽度内优雅融合了这些能力，采用 Apple 液态玻璃拟物美学，内存占用不到 25MB，且完全不需要辅助功能权限。
 </p>
 </details>
 
@@ -437,6 +499,15 @@ CLIPSTATS_FAKE_VERSION=1.0.0 CLIPSTATS_DIAG=1 CLIPSTATS_DIAG_SHOW=update ./build
 <summary><b>Q5: 英汉小翻译需要联网或付费吗？为什么第一次用时没有反应？</b></summary>
 <p>
 完全不需要联网，也没有任何 API Key 或额度限制——它调用的是 macOS 15 起系统自带的 Translation 框架，语言模型在本机推理。首次使用前需要在「系统设置 › 通用 › 语言与地区 › 翻译语言」里下载一次英汉语言包（约 150MB），下载完成后即可一直离线翻译。若语言包尚未下载，面板会直接提示「系统还没下载英汉语言包」并给出「去设置 / 重试」，6 秒无响应也会报告超时，绝不会让您对着一个转圈的输入框发呆。macOS 13 / 14 上该功能会提示需要更高系统版本，其余功能不受影响。
+</p>
+</details>
+
+---
+
+<details>
+<summary><b>Q7: 音乐播放器支持哪些格式？需要导入音乐库吗？</b></summary>
+<p>
+不需要导入。在播放器面板右上角「…」里添加一个或多个本地文件夹即可，ClipStats 会递归扫描并按文件夹分类。系统原生解码支持 MP3、M4A、AAC、ALAC、WAV、AIFF、CAF、FLAC；OGG、Opus、WMA、APE 等系统没有解码器的格式会被跳过并在摘要里提示数量。不解析歌手 / 专辑标签，也不加载歌词。
 </p>
 </details>
 

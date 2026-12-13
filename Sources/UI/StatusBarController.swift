@@ -54,8 +54,8 @@ struct BarStyle {
 // 而且系统玻璃的 Auto Layout 还会和 statusItem.length 打架。
 
 private final class StatusContentView: NSView {
-    var onDraw: (() -> Void)?
-    override func draw(_ dirtyRect: NSRect) { onDraw?() }
+    var onDraw: ((NSRect) -> Void)?
+    override func draw(_ dirtyRect: NSRect) { onDraw?(dirtyRect) }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -120,6 +120,7 @@ final class StatusItemView: NSView {
             // 只有数值变化时才保留旧宽度；模块增减、标签模式变化属于结构变化，直接贴合
             if !sameShape(segments, oldValue) { resetStableWidth() }
             rebuildLayout()
+            syncMusicAnimation()
         }
     }
 
@@ -134,6 +135,16 @@ final class StatusItemView: NSView {
     var activeSegmentKind: SegmentKind? {
         didSet {
             if oldValue != activeSegmentKind {
+                contentView.needsDisplay = true
+            }
+        }
+    }
+
+    /// 正在播放的分段（音乐模块）：播放中用主色胶囊提示，暂停后恢复普通态
+    var playingSegmentKind: SegmentKind? {
+        didSet {
+            if oldValue != playingSegmentKind {
+                syncMusicAnimation()
                 contentView.needsDisplay = true
             }
         }
@@ -161,6 +172,13 @@ final class StatusItemView: NSView {
     private var trackingAreaRef: NSTrackingArea?
     private var cachedLayout: [SegmentLayout] = []
     private var hitViews: [SegmentHitView] = []
+
+    /// 播放音乐时音符图标的轻微上下浮动；暂停后停掉计时器并归位
+    private var musicAnimationTimer: Timer?
+    private var musicAnimationStartedAt: CFTimeInterval = 0
+    private var musicAnimationLift: CGFloat = 0
+    private var symbolImageCache: [String: NSImage] = [:]
+    private var accessibilityObserver: NSObjectProtocol?
 
     /// 当前真正下发给菜单栏的宽度（开启稳定宽度时会比内容宽一点点）
     private var stableWidth: CGFloat = 0
@@ -222,11 +240,97 @@ final class StatusItemView: NSView {
 
     private func setup() {
         wantsLayer = true
-        contentView.onDraw = { [weak self] in self?.drawContent() }
+        contentView.onDraw = { [weak self] dirtyRect in self?.drawContent(in: dirtyRect) }
         addSubview(contentView)
+        // 系统「减弱动态效果」开关变化时立刻生效，不用等下一次播放状态改变
+        accessibilityObserver = NotificationCenter.default.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncMusicAnimation()
+        }
+    }
+
+    deinit {
+        musicAnimationTimer?.invalidate()
+        if let accessibilityObserver {
+            NotificationCenter.default.removeObserver(accessibilityObserver)
+        }
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    // MARK: - 播放动画
+
+    /// 只在「音乐模块确实显示 + 正在播放 + 没有开启减弱动态效果」时跑动画。
+    /// 20fps 对菜单栏里一个 12pt 的图标足够了，再高只会白烧 CPU。
+    private func syncMusicAnimation() {
+        let shouldAnimate = playingSegmentKind == .music
+            && segments.contains { $0.kind == .music }
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        guard shouldAnimate else {
+            guard musicAnimationTimer != nil || musicAnimationLift != 0 else { return }
+            musicAnimationTimer?.invalidate()
+            musicAnimationTimer = nil
+            musicAnimationLift = 0
+            contentView.needsDisplay = true
+            return
+        }
+        guard musicAnimationTimer == nil else { return }
+
+        musicAnimationStartedAt = CFAbsoluteTimeGetCurrent()
+        let timer = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+            self?.advanceMusicAnimation()
+        }
+        timer.tolerance = 0.01
+        RunLoop.main.add(timer, forMode: .common)
+        musicAnimationTimer = timer
+    }
+
+    private func advanceMusicAnimation() {
+        let elapsed = CFAbsoluteTimeGetCurrent() - musicAnimationStartedAt
+        let phase = elapsed / 1.6 * 2 * Double.pi
+        musicAnimationLift = CGFloat(sin(phase)) * 1.1
+        // 只重绘音符所在的一小段，避免 20fps 把整条菜单栏（CPU/内存/网速文字）全部重画
+        if let rect = musicSegmentRect() {
+            contentView.setNeedsDisplay(rect)
+        } else {
+            contentView.needsDisplay = true
+        }
+    }
+
+    /// 音乐分段在状态栏里的绘制区域，向左右留出高亮胶囊的余量
+    private func musicSegmentRect() -> NSRect? {
+        guard let target = cachedLayout.firstIndex(where: { $0.kind == .music }) else { return nil }
+        var x = contentStartX
+        for (index, item) in cachedLayout.enumerated() {
+            if index > 0 { x += gap }
+            if index == target {
+                return NSRect(
+                    x: max(0, x - 4),
+                    y: 0,
+                    width: min(bounds.width - max(0, x - 4), item.actualContentWidth + 8),
+                    height: bounds.height
+                )
+            }
+            x += item.actualContentWidth
+        }
+        return nil
+    }
+
+    /// 自检：确认动画只在播放时运行，并给出当前位移
+    var debugMusicAnimationState: String {
+        "animating=\(musicAnimationTimer != nil) lift=\(String(format: "%.2f", musicAnimationLift))"
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // 符号缓存里是已经着色好的位图，外观切换后必须重画
+        symbolImageCache.removeAll()
+        contentView.needsDisplay = true
+    }
 
     private var iconSide: CGFloat { max(10, style.iconPointSize + 3) }
 
@@ -281,6 +385,7 @@ final class StatusItemView: NSView {
         if ProcessInfo.processInfo.environment["CLIPSTATS_DIAG"] == "1" {
             NSLog("%@", "DIAG bar style background=\(style.backgroundStyle) color=\(style.backgroundColor) radius=\(style.cornerRadius) padding=\(style.padding) text=\(String(describing: style.textColor))")
         }
+        symbolImageCache.removeAll()
         rebuildLayout()
     }
 
@@ -624,7 +729,7 @@ final class StatusItemView: NSView {
         rim.stroke()
     }
 
-    private func drawContent() {
+    private func drawContent(in dirtyRect: NSRect) {
         if cachedLayout.count != segments.count {
             cachedLayout = layout(segments)
         }
@@ -634,7 +739,20 @@ final class StatusItemView: NSView {
         for (index, item) in cachedLayout.enumerated() {
             if index > 0 { x += gap }
 
-            let isActive = isPanelOpen && (item.kind != nil && item.kind == activeSegmentKind)
+            // 播放动画只脏了音乐分段：其余分段连文字排版都不做，避免 20fps 重画整条状态栏
+            let drawRect = NSRect(
+                x: max(0, x - 4),
+                y: 0,
+                width: item.actualContentWidth + 8,
+                height: bounds.height
+            )
+            if !dirtyRect.intersects(drawRect) {
+                x += item.actualContentWidth
+                continue
+            }
+
+            let isActive = (isPanelOpen && (item.kind != nil && item.kind == activeSegmentKind))
+                || (item.kind != nil && item.kind == playingSegmentKind)
             let isHovered = (hoveredIndex == index) || (debugHover && (debugHoverIndex == nil ? index == 0 : debugHoverIndex == index))
 
             // 1. 高亮胶囊在真实内容左右各留同样的一点内边距，不会一边宽一边窄
@@ -654,7 +772,13 @@ final class StatusItemView: NSView {
             // 2. 绘制标签
             switch item.label {
             case .symbol(let name):
-                drawSymbol(name, at: NSPoint(x: currentX, y: (bounds.height - iconSide) / 2))
+                let lift = (item.kind == .music && playingSegmentKind == .music)
+                    ? musicAnimationLift : 0
+                drawSymbol(
+                    name,
+                    at: NSPoint(x: currentX, y: (bounds.height - iconSide) / 2),
+                    lift: lift
+                )
                 currentX += item.rawLabelWidth + item.labelValueGap
             case .text(let text):
                 let attrs = attributes(style.font)
@@ -835,26 +959,38 @@ final class StatusItemView: NSView {
         }
     }
 
-    private func drawSymbol(_ name: String, at point: NSPoint) {
-        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return }
+    /// 着色后的符号位图只做一次：播放动画每秒要重绘 20 次，不能每帧都 lockFocus。
+    private func symbolImage(named name: String) -> NSImage? {
+        let color = style.textColor ?? NSColor.labelColor
+        let key = "\(name)|\(style.iconPointSize)|\(color.description)"
+        if let cached = symbolImageCache[key] { return cached }
+
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
         let configuration = NSImage.SymbolConfiguration(pointSize: style.iconPointSize, weight: .regular)
         let image = base.withSymbolConfiguration(configuration) ?? base
         let size = image.size
-        guard size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else { return nil }
 
         // 必须在独立画布里着色：直接在当前上下文中 sourceAtop 会把整块矩形涂满
         let tinted = NSImage(size: size)
         tinted.lockFocus()
         image.draw(in: NSRect(origin: .zero, size: size))
-        (style.textColor ?? NSColor.labelColor).set()
+        color.set()
         NSRect(origin: .zero, size: size).fill(using: .sourceAtop)
         tinted.unlockFocus()
 
+        symbolImageCache[key] = tinted
+        return tinted
+    }
+
+    private func drawSymbol(_ name: String, at point: NSPoint, lift: CGFloat = 0) {
+        guard let image = symbolImage(named: name) else { return }
+        let size = image.size
         let rect = NSRect(x: point.x + (iconSide - size.width) / 2,
-                          y: point.y + (iconSide - size.height) / 2,
+                          y: point.y + (iconSide - size.height) / 2 + lift,
                           width: size.width, height: size.height)
-        tinted.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
-                    respectFlipped: false, hints: nil)
+        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
+                   respectFlipped: false, hints: nil)
     }
 
     // MARK: - 交互
@@ -974,6 +1110,9 @@ final class StatusBarController {
 
     private var snapshot = MetricsSnapshot()
     private var clipboardCount = 0
+    private var musicPlaying = false
+    /// 音乐面板是否打开：暂停时也保留菜单栏入口，避免用户把面板关掉后再也找不到
+    private var musicPanelVisible = false
 
     /// 点击状态栏分段：kind 为命中的模块（nil = 空白区域），anchor 为状态栏项在屏幕上的位置
     var onSegmentClick: ((SegmentKind?, NSRect) -> Void)?
@@ -1003,6 +1142,8 @@ final class StatusBarController {
 
     var statusView: NSView { view }
 
+    var debugMusicAnimationState: String { view.debugMusicAnimationState }
+
     func setDebugBackground(_ color: NSColor?) {
         view.debugBackgroundColor = color
         view.needsDisplay = true
@@ -1018,8 +1159,18 @@ final class StatusBarController {
     }
 
     func setPanelOpen(_ open: Bool, for kind: SegmentKind? = nil) {
+        let previousMusicVisibility = musicPanelVisible
+        if kind == .music {
+            musicPanelVisible = open
+        } else if !open {
+            musicPanelVisible = false
+        }
         view.isPanelOpen = open
         view.activeSegmentKind = open ? kind : nil
+        // 「仅播放时显示」的可见性取决于面板是否打开，状态变化后必须重算分段
+        if previousMusicVisibility != musicPanelVisible {
+            render()
+        }
     }
 
     func setActiveSegment(_ kind: SegmentKind?) {
@@ -1033,6 +1184,14 @@ final class StatusBarController {
 
     func updateClipboardCount(_ count: Int) {
         clipboardCount = count
+        render()
+    }
+
+    /// 音乐播放状态：既决定「仅播放时显示」的可见性，也给音乐分段加一层播放中的高亮
+    func updateMusic(playing: Bool) {
+        guard musicPlaying != playing else { return }
+        musicPlaying = playing
+        view.playingSegmentKind = playing ? .music : nil
         render()
     }
 
@@ -1068,16 +1227,28 @@ final class StatusBarController {
         var segments: [StatusSegment] = []
 
         for config in settings.segments where config.enabled {
+            // 音乐模块可以只在播放时出现，避免常态多占菜单栏宽度；
+            // 面板打开期间保留入口，暂停后仍能回到播放器
+            if config.kind == .music,
+               settings.musicSegmentOnlyWhilePlaying,
+               !musicPlaying,
+               !musicPanelVisible {
+                continue
+            }
+
             let label: StatusSegment.Label
             switch config.labelMode {
             case .symbol: label = .symbol(config.kind.symbolName)
             case .text: label = .text(config.kind.textLabel)
-            case .none: label = .none
+            case .none:
+                // 音乐模块必须保留可点击的图标；选了「无」时回落到音符，避免退化成 0 宽命中区
+                label = config.kind == .music ? .symbol(config.kind.symbolName) : .none
             }
 
             var lines: [String] = []
             var templates: [String] = []
-            if config.showText {
+            // 音乐模块只显示图标，不参与数值槽位与宽度稳定逻辑
+            if config.showText && config.kind != .music {
                 lines = valueLines(for: config.kind, snapshot: snapshot, count: count, settings: settings)
                 if settings.stabilizeBarWidth {
                     templates = templateLines(for: config.kind, settings: settings)
@@ -1097,7 +1268,16 @@ final class StatusBarController {
         }
 
         if segments.isEmpty {
-            segments = [StatusSegment(label: .symbol("chart.bar"), lines: [])]
+            // 只有音乐模块、且「仅播放时显示」把它藏起来时，留一个不可见但可点击的
+            // music 占位段：点空白处仍然打开播放器，而不是误开 CPU 面板。
+            let musicHidden = settings.musicSegmentOnlyWhilePlaying
+                && !musicPanelVisible
+                && settings.segments.contains { $0.enabled && $0.kind == .music }
+            if musicHidden {
+                segments = [StatusSegment(kind: .music, label: .none, lines: [])]
+            } else {
+                segments = [StatusSegment(label: .symbol("chart.bar"), lines: [])]
+            }
         }
         return segments
     }
@@ -1119,6 +1299,8 @@ final class StatusBarController {
             return settings.networkVertical ? ["9.99M"] : ["↓9.99M ↑9.99M"]
         case .clipboard:
             return ["99"]
+        case .music:
+            return []
         }
     }
 
@@ -1151,6 +1333,8 @@ final class StatusBarController {
             return settings.networkVertical ? [up, down] : ["\(down) \(up)"]
         case .clipboard:
             return ["\(count)"]
+        case .music:
+            return []
         }
     }
 
