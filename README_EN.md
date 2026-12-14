@@ -65,7 +65,7 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | **Apple Silicon SMC Thermals** | **✅ Dynamic Runtime Key Probing** | ✅ Supported | — | ✅ Supported | — |
 | **Process Inspector & Killing** | **✅ Live CPU/GPU/RAM/Net ranking + release** | ✅ Supported | — | ✅ Supported | — |
 | **Vertical Dual-Row Net Speed** | **✅ Supported (50% Space Saved)** | ✅ Supported | — | ✅ Supported | — |
-| **Local Music Playback (by folder)** | **✅ Native decoding + folder browsing + up-next queue** | — | — | — | — |
+| **Local Music Playback (by folder)** | **✅ Native decoding + folder browsing + up-next queue + LRC lyrics** | — | — | — | — |
 | **Built-in EN ↔ ZH Translator** | **✅ On-device system translation (macOS 15+)** | — | — | — | — |
 | **Finder Archive Extraction (ZIP/7z/RAR)** | **✅ Encrypted / multi-volume / selective extract** | — | — | — | — |
 | **Xcode-Free CLI Build** | **✅ Instant (Makefile + swiftc)** | ⚠️ Requires Xcode | ⚠️ Requires Xcode | ❌ Proprietary | ❌ Proprietary |
@@ -133,9 +133,10 @@ Mac power users and developers often struggle with two notorious menu bar issues
 - **Native decoding, zero third-party libraries**: Uses `AVFoundation` + Core Audio for MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC. OGG, Opus, WMA, and APE are skipped with a visible count instead of pulling in FFmpeg.
 - **Small but complete**: Play / pause / previous / next / seek / volume, auto-advance at track end, and visible errors for missing files or failed decoding. Closing the panel keeps playback running; quitting the app stops it.
 - **Up-next queue**: The `+` on any track inserts it right after the current song, even across folders. The "待播放" (Up Next) tab shows the real playback order, supports per-item removal and one-click clear, and clicking a row resumes from that track.
+- **Lyrics**: A dedicated "歌词" (Lyrics) tab reads the same-name `.lrc` next to the audio. Synced lyrics highlight the current line and auto-scroll, and any line can be clicked to seek; plain-text LRCs without timestamps are still fully readable. UTF-8 / GB18030 / UTF-16 are supported, with a clear "reload" path when no lyrics are found.
 - **No scan at first paint**: Scanning is stat-only (5,000 tracks in ~0.2 s); durations load lazily as rows appear and are cached to JSON, so the next open is instant.
 - **Optional menu bar entry**: A new `music.note` segment opens the player; "show only while playing" keeps it out of the menu bar when idle. While playing, the note gently bobs up and down; pausing or hiding the segment stops it immediately.
-- **Fully local**: Reads only the folders you choose — no uploads, no network, no lyrics parsing. The only network request is still the update check.
+- **Fully local**: Reads only the folders you choose plus same-name `.lrc` files — no uploads, no network, no online lyric lookup. The only network request is still the update check.
 
 ### 8. 🗜 Finder Archive Extraction
 - **Right-click and go**: Right-click any archive in Finder and ClipStats adds **Browse & Extract…** and **Extract to…**. The first opens an archive browser with search and multi-select for extracting only what you need; the second asks for a destination folder and extracts everything.
@@ -390,6 +391,7 @@ flowchart TD
 | **Playback** | `AVPlayer` + sequential queue | MP3 / M4A / AAC / ALAC / WAV / AIFF / CAF / FLAC; auto-advance at track end, stop at the end of the queue, visible errors for missing or undecodable files. |
 | **Up-next** | `queue` + `queueIndex`; `+` inserts at `queueIndex + 1` | Shares the same queue as previous / next, so an inserted track plays next. A track already in the queue is moved instead of duplicated; remove / clear only affect entries after the current one. |
 | **Menu bar animation** | 20 fps `Timer` + cached tinted bitmaps while playing | The note bobs by about 1.1pt. Stops immediately on pause, hidden music segment, or Reduce Motion; tinting is cached so each frame avoids `lockFocus`. |
+| **LRC lyrics** | Same-name `.lrc` + background parsing + timeline highlight | Handles `[mm:ss.xx]` / `[mm:ss:xx]` and multiple time tags per line; cached by track path with stale-result rejection on track changes. Plain-text LRCs keep stanza breaks, and the panel auto-scrolls with click-to-seek. |
 | **Privacy** | Read-only local folders | No uploads, no network, no lyrics. The update check remains the only network request. |
 
 ---

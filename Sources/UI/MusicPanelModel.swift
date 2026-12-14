@@ -23,12 +23,14 @@ final class MusicPanelModel: ObservableObject {
         case folders = "文件夹"
         case all = "全部"
         case queue = "待播放"
+        case lyrics = "歌词"
         var id: String { rawValue }
         var icon: String {
             switch self {
             case .folders: return "folder"
             case .all: return "music.note.list"
             case .queue: return "list.bullet"
+            case .lyrics: return "text.quote"
             }
         }
     }
@@ -66,6 +68,9 @@ final class MusicPanelModel: ObservableObject {
     @Published private(set) var upNext: [MusicTrack] = []
     /// 刚加入待播放的曲目：对应行的 + 短暂变成对勾
     @Published private(set) var recentlyQueuedTrackID: String?
+    /// 当前曲目的 LRC 歌词；nil 表示还没读、没有同名文件或文件为空
+    @Published private(set) var lyrics: MusicLyrics?
+    @Published private(set) var lyricsLoading = false
 
     // 悬停 / 拖动进度
     @Published var hoveredTrackID: String?
@@ -84,6 +89,7 @@ final class MusicPanelModel: ObservableObject {
     private let store: SettingsStore
     private let player: MusicPlayer
     private let library: MusicLibrary
+    private let lyricsLibrary: LyricsLibrary
     private var volumeSaveWork: DispatchWorkItem?
     private var searchWork: DispatchWorkItem?
     private var queueFlashWork: DispatchWorkItem?
@@ -92,15 +98,19 @@ final class MusicPanelModel: ObservableObject {
     private var pendingScan = false
     /// 选文件夹的 NSOpenPanel 期间不要因失焦收起面板
     private(set) var isPresentingPicker = false
+    /// 切歌时丢弃上一首迟到的歌词读取结果
+    private var lyricsToken = 0
 
     private static let staleScanInterval: TimeInterval = 10 * 60
 
     init(store: SettingsStore = .shared,
          player: MusicPlayer,
-         library: MusicLibrary = .shared) {
+         library: MusicLibrary = .shared,
+         lyricsLibrary: LyricsLibrary = .shared) {
         self.store = store
         self.player = player
         self.library = library
+        self.lyricsLibrary = lyricsLibrary
         self.volume = min(max(store.settings.musicVolume, 0), 1)
         self.panelHeight = CGFloat(store.settings.musicPanelHeight)
         player.volume = volume
@@ -117,6 +127,7 @@ final class MusicPanelModel: ObservableObject {
             self.elapsed = 0
             self.duration = self.player.duration
             self.refreshUpNext()
+            self.loadLyrics(for: track)
             if let track {
                 self.library.requestDuration(for: track)
             }
@@ -155,6 +166,37 @@ final class MusicPanelModel: ObservableObject {
 
     private func refreshUpNext() {
         upNext = player.upNext
+    }
+
+    private func loadLyrics(for track: MusicTrack?, force: Bool = false) {
+        lyricsToken += 1
+        let token = lyricsToken
+
+        guard let track else {
+            lyrics = nil
+            lyricsLoading = false
+            return
+        }
+
+        lyrics = nil
+        lyricsLoading = true
+        let completion: (MusicLyrics?) -> Void = { [weak self] loaded in
+            guard let self else { return }
+            guard self.lyricsToken == token, self.currentTrack?.id == track.id else { return }
+            self.lyrics = loaded
+            self.lyricsLoading = false
+        }
+        if force {
+            lyricsLibrary.reload(for: track, completion: completion)
+        } else {
+            lyricsLibrary.load(for: track, completion: completion)
+        }
+    }
+
+    /// 用户手动修改 / 新增 LRC 后，菜单或空状态里可重新读取一次
+    func reloadLyrics() {
+        guard let track = currentTrack else { return }
+        loadLyrics(for: track, force: true)
     }
 
     // MARK: - 展示与刷新

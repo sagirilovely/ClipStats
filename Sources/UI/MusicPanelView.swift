@@ -71,6 +71,13 @@ struct MusicPanelView: View {
             }
             .disabled(model.roots.isEmpty || model.isScanning)
 
+            Button {
+                model.reloadLyrics()
+            } label: {
+                Label("重新读取歌词", systemImage: "text.quote")
+            }
+            .disabled(model.currentTrack == nil)
+
             if !model.roots.isEmpty {
                 Divider()
                 ForEach(model.roots, id: \.self) { path in
@@ -216,6 +223,9 @@ struct MusicPanelView: View {
             if !model.upNext.isEmpty {
                 queueSummaryRow
             }
+        } else if model.mode == .lyrics && !model.isSearching && model.hasLibrary {
+            // 歌词页里已经有「同步歌词 · 歌手」这一行，不再重复音乐库统计
+            EmptyView()
         } else if !model.summaryText.isEmpty {
             HStack(spacing: 5) {
                 Image(systemName: model.isScanning ? "arrow.triangle.2.circlepath" : "info.circle")
@@ -288,6 +298,8 @@ struct MusicPanelView: View {
             }
         } else if model.mode == .queue {
             queueContent
+        } else if model.mode == .lyrics {
+            lyricsContent
         } else if let folder = model.selectedFolder {
             folderDetail(folder)
         } else if model.mode == .all {
@@ -473,6 +485,44 @@ struct MusicPanelView: View {
                 model.clearHover()
             }
             .frame(maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var lyricsContent: some View {
+        if model.currentTrack == nil {
+            emptyState(
+                icon: "text.quote",
+                title: "还没有在播放",
+                subtitle: "播放歌曲后，这里会显示与音频同名的 .lrc 歌词。",
+                actionTitle: nil,
+                action: nil
+            )
+        } else if model.lyricsLoading {
+            VStack(spacing: 9) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                Text("正在读取歌词…")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let lyrics = model.lyrics {
+            MusicLyricsView(
+                lyrics: lyrics,
+                elapsed: model.displayElapsed,
+                onSeek: { model.seek(to: $0) }
+            )
+            .id(model.currentTrack?.id ?? "")
+        } else {
+            emptyState(
+                icon: "text.badge.xmark",
+                title: "没有找到歌词",
+                subtitle: "在音频文件旁放一个同名的 .lrc 文件，就能显示同步歌词。",
+                actionTitle: "重新读取",
+                action: { model.reloadLyrics() }
+            )
         }
     }
 
