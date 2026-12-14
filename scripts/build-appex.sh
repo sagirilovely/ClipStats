@@ -11,7 +11,7 @@ OUT="${2:-}"
 if [ -z "$OUT" ]; then OUT="build/appex/ClipStatsFinder"; fi
 DEPLOY_TARGET="macos13.0"
 MCACHE="build/mcache"
-SOURCES="$(ls Sources/FinderExt/*.swift) Sources/Support/FinderEditors.swift"
+SOURCES="$(ls Sources/FinderExt/*.swift) Sources/Support/FinderEditors.swift Sources/Archive/ArchiveFormats.swift"
 
 mkdir -p build/appex "$(dirname "$OUT")"
 

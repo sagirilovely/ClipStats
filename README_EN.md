@@ -67,8 +67,9 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | **Vertical Dual-Row Net Speed** | **✅ Supported (50% Space Saved)** | ✅ Supported | — | ✅ Supported | — |
 | **Local Music Playback (by folder)** | **✅ Native decoding + folder browsing + up-next queue** | — | — | — | — |
 | **Built-in EN ↔ ZH Translator** | **✅ On-device system translation (macOS 15+)** | — | — | — | — |
+| **Finder Archive Extraction (ZIP/7z/RAR)** | **✅ Encrypted / multi-volume / selective extract** | — | — | — | — |
 | **Xcode-Free CLI Build** | **✅ Instant (Makefile + swiftc)** | ⚠️ Requires Xcode | ⚠️ Requires Xcode | ❌ Proprietary | ❌ Proprietary |
-| **Open Source & Free** | **✅ 100% MIT, zero telemetry (update check only)** | ✅ MIT License | ✅ MIT License | ❌ Paid Subscription | ❌ Paid Subscription |
+| **Open Source & Free** | **✅ MIT source (bundled 7-Zip is LGPL), zero telemetry** | ✅ MIT License | ✅ MIT License | ❌ Paid Subscription | ❌ Paid Subscription |
 
 ---
 
@@ -135,6 +136,14 @@ Mac power users and developers often struggle with two notorious menu bar issues
 - **No scan at first paint**: Scanning is stat-only (5,000 tracks in ~0.2 s); durations load lazily as rows appear and are cached to JSON, so the next open is instant.
 - **Optional menu bar entry**: A new `music.note` segment opens the player; "show only while playing" keeps it out of the menu bar when idle. While playing, the note gently bobs up and down; pausing or hiding the segment stops it immediately.
 - **Fully local**: Reads only the folders you choose — no uploads, no network, no lyrics parsing. The only network request is still the update check.
+
+### 8. 🗜 Finder Archive Extraction
+- **Right-click and go**: Right-click any archive in Finder and ClipStats adds **Browse & Extract…** and **Extract to…**. The first opens an archive browser with search and multi-select for extracting only what you need; the second asks for a destination folder and extracts everything.
+- **Broad format coverage**: ZIP/ZIPX, 7z, RAR/RAR5, TAR, GZ/BZ2/XZ/ZSTD, CAB, ISO, DMG, WIM and 30+ formats, powered by the bundled official 7-Zip 26.06 engine — no external tools required.
+- **Encrypted and multi-volume**: ZIP (ZipCrypto/AES-256), 7z (AES-256, including encrypted file names) and RAR (data and header encryption). Passwords go to the engine over stdin — never in argv, never on disk, never in logs — and can be retried. RAR `.part01.rar`, 7z `.001` and ZIP `.z01` sets are resolved to the first volume automatically.
+- **Legacy filename fallback**: 7-Zip on macOS mangles GBK-encoded names in old ZIP/RAR archives; ClipStats detects this and falls back to the system `bsdtar` with `hdrcharset=GB18030` so old Chinese archives still extract correctly.
+- **Safe and tidy**: Extraction goes to a same-volume temporary directory and only moves into place on success — wrong passwords, cancellation, or a full disk never leave 0-byte litter. `__MACOSX` / `._*` are skipped, `../` and absolute paths are rejected, and the archive's quarantine flag is propagated so extracted apps still go through Gatekeeper.
+- **Always ask, never silent**: You pick the destination every time; name conflicts offer overwrite / auto-rename / skip / cancel.
 
 ---
 
@@ -274,6 +283,8 @@ make install      # Installs ClipStats.app into /Applications
 make package      # Produces release-ready Universal zip packages in dist/
 make clean        # Removes build artifacts and Swift compiler caches
 ```
+
+> The first build downloads the official 7-Zip 26.06 arm64 + x86_64 binaries (~2 MB) and verifies their SHA256 into `build/tools/7zz`. For offline builds, place that file in advance or run `./scripts/fetch-7zip.sh` first.
 
 ---
 
@@ -516,6 +527,7 @@ No import step. Add one or more local folders from the player's <b>…</b> menu;
 ## <a id="license"></a>📄 License & Acknowledgements
 
 - Licensed under the **[MIT License](LICENSE)**. Free for personal and commercial use, modification, and distribution.
+- Since 3.2 ClipStats bundles the official **7-Zip 26.06** command-line engine (`Contents/Resources/7zz`) for extraction. That component is licensed under **LGPL 2.1+ / BSD / unRAR restriction**; its full license ships inside the app. ClipStats itself remains MIT and does not provide RAR compression. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Metric collection inspired by [Stats](https://github.com/exelban/stats) (MIT License, Copyright © 2019 Serhiy Mytrovtsiy). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution.
 - The mini translator follows the publicly documented approach of using Apple's `Translation` framework, an idea also used by [Easydict](https://github.com/tisfeng/Easydict) (GPL-3.0). **No Easydict source code is used**; ClipStats remains an independent MIT-licensed project.
 

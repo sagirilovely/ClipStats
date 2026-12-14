@@ -20,11 +20,24 @@ jobs:
           sw_vers
           swift --version
 
+      - name: 准备 7-Zip 引擎
+        run: ./scripts/fetch-7zip.sh
+
       - name: 构建通用二进制并打包
         run: ARCH=universal ./scripts/package.sh
 
       - name: 列出产物
-        run: ls -lh dist && cat dist/SHA256SUMS.txt || true
+        run: |
+          ls -lh dist
+          lipo -archs build/ClipStats.app/Contents/Resources/7zz
+          cat dist/SHA256SUMS.txt || true
+
+      - name: 附上 7-Zip 源码（LGPL 合规）
+        run: |
+          curl -fL -o dist/7z2606-src.tar.xz \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz
+          echo "a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4  dist/7z2606-src.tar.xz" | shasum -a 256 -c -
+          ( cd dist && shasum -a 256 *.zip *.dmg 7z2606-src.tar.xz > SHA256SUMS.txt )
 
       - name: 创建 Release 并上传安装包
         if: startsWith(github.ref, 'refs/tags/')

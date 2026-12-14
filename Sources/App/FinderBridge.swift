@@ -54,6 +54,14 @@ final class FinderBridge {
             guard let path = value("path"), let bundleID = value("app") else { return }
             FinderActions.open(paths: [URL(fileURLWithPath: path)], bundleID: bundleID)
 
+        case "archivebrowse":
+            guard let path = value("path") else { return }
+            ArchiveCoordinator.shared.handleArchive(path: path, action: .browse)
+
+        case "archiveextract":
+            guard let path = value("path") else { return }
+            ArchiveCoordinator.shared.handleArchive(path: path, action: .extract)
+
         default:
             break
         }

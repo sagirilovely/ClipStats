@@ -12,6 +12,8 @@ final class ClipStatsFinder: FIFinderSync {
         case openTerminal = 1
         case newMarkdown = 3
         case newFilePanel = 4
+        case browseArchive = 5
+        case extractArchive = 6
         /// 编辑器项用 100 + 序号，因为 tag 只能存 Int
         static let editorBase = 100
     }
@@ -58,6 +60,13 @@ final class ClipStatsFinder: FIFinderSync {
             }
         }
 
+        if let archive = archiveURL(selected: selected, targeted: targeted) {
+            submenu.addItem(.separator())
+            submenu.addItem(makeItem("浏览并解压…", tag: Command.browseArchive.rawValue))
+            submenu.addItem(makeItem("解压到…", tag: Command.extractArchive.rawValue))
+            log("menu: archive=\(archive.path)")
+        }
+
         if context.allowCreate, context.directory != nil {
             submenu.addItem(.separator())
             submenu.addItem(makeItem("新建 Markdown 文件", tag: Command.newMarkdown.rawValue))
@@ -88,6 +97,13 @@ final class ClipStatsFinder: FIFinderSync {
         let targeted = controller.targetedURL()
         guard let context = resolveContext(selected: selected, targeted: targeted) else { return }
 
+        if sender.tag == Command.browseArchive.rawValue || sender.tag == Command.extractArchive.rawValue {
+            guard let archive = archiveURL(selected: selected, targeted: targeted) else { return }
+            let host = sender.tag == Command.browseArchive.rawValue ? "archivebrowse" : "archiveextract"
+            send(host: host, items: ["path": archive.path])
+            return
+        }
+
         if sender.tag >= Command.editorBase {
             let index = sender.tag - Command.editorBase
             let editors = FinderEditors.installed()
@@ -112,10 +128,31 @@ final class ClipStatsFinder: FIFinderSync {
         case .newFilePanel:
             guard let directory = context.directory, context.allowCreate else { return }
             send(host: "panel", items: ["dir": directory.path])
+
+        case .browseArchive, .extractArchive:
+            // 上面已经按 tag 提前处理，这里只是让 switch 完整。
+            break
         }
     }
 
     // MARK: - 上下文
+
+    /// 单选一个压缩包、或选中同一组分卷的多个文件时提供解压入口。
+    private func archiveURL(selected: [URL], targeted: URL?) -> URL? {
+        if selected.isEmpty {
+            guard let targeted, ArchiveFormats.isArchive(targeted) else { return nil }
+            return targeted
+        }
+        guard selected.allSatisfy({ ArchiveFormats.isArchive($0) }) else { return nil }
+        let firstVolumes = Set(selected.compactMap { ArchiveFormats.firstVolume(for: $0)?.path })
+        if firstVolumes.count == 1, let path = firstVolumes.first {
+            return URL(fileURLWithPath: path)
+        }
+        // 沙盒里目录扫描可能被限制；同一组压缩包（分卷）的 base name 相同，交给主 App 再归一化。
+        let bases = Set(selected.map { ArchiveFormats.archiveBaseName($0) })
+        guard bases.count == 1, selected.allSatisfy({ ArchiveFormats.isVolumePart($0) }) else { return nil }
+        return selected[0]
+    }
 
     private func resolveContext(selected: [URL], targeted: URL?) -> Context? {
         if selected.isEmpty {

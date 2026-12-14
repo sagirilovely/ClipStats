@@ -15,9 +15,10 @@ DEPLOY_TARGET="macos13.0"
 BUILD="build"
 DIST="dist"
 APP="$BUILD/$APP_NAME.app"
-SOURCES=$(find Sources -name '*.swift')
+SOURCES=$(find Sources -name '*.swift' -not -path 'Sources/FinderExt/*')
 
 mkdir -p "$BUILD" "$DIST" "$BUILD/mcache"
+./scripts/fetch-7zip.sh
 
 swiftc -O -swift-version 5 -module-cache-path "$BUILD/mcache" \
     -target "arm64-apple-${DEPLOY_TARGET}" -framework FinderSync $SOURCES -o "$BUILD/${APP_NAME}-arm64"
@@ -49,6 +50,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp "$BUILD/tools/7zz" "$APP/Contents/Resources/7zz"
+cp "$BUILD/tools/7zip-license.txt" "$APP/Contents/Resources/7zip-license.txt"
 
 # 访达扩展：编译 → 装配 → 先签内层（顺序反了外层密封会失效）
 APPEX_NAME="ClipStatsFinder"
@@ -57,6 +60,7 @@ APPEX="$APP/Contents/PlugIns/$APPEX_NAME.appex"
 mkdir -p "$APPEX/Contents/MacOS"
 cp "$BUILD/appex/$APPEX_NAME" "$APPEX/Contents/MacOS/$APPEX_NAME"
 cp Resources/FinderExt-Info.plist "$APPEX/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$APP/Contents/Resources/7zz"
 codesign --force --sign - --timestamp=none --entitlements Resources/FinderExt.entitlements "$APPEX"
 
 # ad-hoc 签名（没有开发者证书也能本机运行）

@@ -239,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         apply(store.settings)
         statusBar.updateClipboardCount(ClipboardStore.shared.count())
+        ArchiveCoordinator.shared.markReady()
 
         NSLog("ClipStats started (pid \(ProcessInfo.processInfo.processIdentifier))")
 
@@ -529,6 +530,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                 }
+            } else if show == "archiveextract" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self else { return }
+                    let path = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_ARCHIVE_PATH"] ?? ""
+                    let dest = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_ARCHIVE_DEST"] ?? "/tmp/clipstats-archive-out"
+                    guard !path.isEmpty else { return }
+                    let password = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_ARCHIVE_PASSWORD"]
+                    ArchiveCoordinator.shared.debugExtract(path: path, destination: dest, password: password)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        if let view = ArchiveCoordinator.shared.progressContentView {
+                            self.snapshot(view, to: "/tmp/shot-archive-progress.png")
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                        let files = (try? FileManager.default.contentsOfDirectory(atPath: dest)) ?? []
+                        NSLog("%@", "DIAG archiveextract dest=\(dest) items=\(files)")
+                    }
+                }
+            } else if show == "archive" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self else { return }
+                    if let raw = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_ARCHIVE_URL"],
+                       let url = URL(string: raw) {
+                        NSLog("%@", "DIAG archive url=\(raw)")
+                        FinderBridge.shared.handle(url)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if let view = ArchiveCoordinator.shared.browserContentView {
+                                self.snapshot(view, to: "/tmp/shot-archive.png")
+                            }
+                        }
+                        return
+                    }
+                    let path = ProcessInfo.processInfo.environment["CLIPSTATS_DIAG_ARCHIVE_PATH"] ?? ""
+                    guard !path.isEmpty else {
+                        NSLog("%@", "DIAG archive: missing CLIPSTATS_DIAG_ARCHIVE_PATH")
+                        return
+                    }
+                    ArchiveCoordinator.shared.debugBrowse(path: path)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if let view = ArchiveCoordinator.shared.browserContentView {
+                            self.snapshot(view, to: "/tmp/shot-archive.png")
+                        }
+                        NSLog("%@", "DIAG archive windows=\(NSApp.windows.map { "\($0.className):\($0.isVisible):\($0.frame)" })")
+                    }
+                }
             } else if show == "newfile" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     guard let self else { return }
@@ -641,6 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         musicController?.model.flushVolume()
         musicPlayer.stop()
         MusicLibrary.shared.saveNow()
+        ArchiveCoordinator.shared.cancelAll()
         appsController?.hide()
         appsController?.model.cancelPendingVerifications()
         GlobalHotKeyManager.shared.unregister()
@@ -712,6 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             translationController.applyAppearance(settings.interfaceAppearance)
             musicController.applyAppearance(settings.interfaceAppearance)
             updatePanelController.applyAppearance(settings.interfaceAppearance)
+            ArchiveCoordinator.shared.applyAppearance(settings.interfaceAppearance)
             settingsWindow?.applyAppearance(settings.interfaceAppearance)
         }
 

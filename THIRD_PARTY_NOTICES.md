@@ -53,3 +53,33 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 7-Zip（随 App 分发的解压引擎）
+
+从 3.2.0 起，ClipStats 在 `Contents/Resources/7zz` 内置官方 7-Zip 的命令行版本，用于解压 ZIP / 7z / RAR / TAR 等格式。
+
+- 项目：7-Zip
+- 版本：26.06（2026-11-06）
+- 上游：<https://www.7-zip.org/> · <https://github.com/ip7z/7zip>
+- 作者：Igor Pavlov
+- 许可证：GNU LGPL 2.1+（主要部分）、BSD 3-clause / BSD 2-clause（部分代码）、unRAR license restriction（RAR 解码部分）
+
+完整许可证原文随 App 一起分发在 `Contents/Resources/7zip-license.txt`，同时可在 <https://github.com/ip7z/7zip/blob/main/DOC/License.txt> 查看。
+
+### 分发说明
+
+1. **未修改上游代码**：`7zz` 由官方 26.06 的 arm64 与 x86_64 二进制通过 `lipo` 合并为 universal，未做任何代码改动。
+2. **源码获取**：对应源码可从 <https://github.com/ip7z/7zip/releases/tag/26.06> 下载 `7z2606-src.tar.xz`，或从本仓库发布页获取同一版本的源码归档。
+3. **unRAR 限制**：RAR 解码部分来自 unRAR，其许可证禁止用这些源码实现 RAR 压缩算法。ClipStats 只使用 7-Zip 解压，不提供 RAR 压缩功能，符合该限制。
+4. **不打包 RARLAB 工具**：ClipStats 不附带 `rar` / `unrar` 可执行文件；RAR 的读取完全由 7-Zip 完成。
+5. **更新策略**：7-Zip 版本由 `scripts/fetch-7zip.sh` 固定并用 SHA256 校验；升级时同步更新本文件中的版本号与校验和。
+
+### 校验和（官方下载包）
+
+| 文件 | SHA256 |
+| --- | --- |
+| `7z2606-mac.tar.xz`（arm64） | `b6f17920b4240940461dac8ef4009891881ac44d2a5ead625ede2ec8472185dd` |
+| `7z2606-mac-x64.tar.xz` | `3af68b124052da7fc2a246c96b0bea6a68bfee389baa788f4cead1a133445586` |
+| `7z2606-src.tar.xz` | `a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4` |
