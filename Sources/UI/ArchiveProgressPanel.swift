@@ -9,8 +9,12 @@ final class ArchiveProgressModel: ObservableObject {
     @Published var running: Bool = true
     @Published var success: Bool = true
     @Published var canCancel: Bool = true
+    @Published var runningStatusText: String = "解压中，请稍候…"
+    @Published var operationVerb: String = "解压"
     var onCancel: (() -> Void)?
     var onClose: (() -> Void)?
+    var onDragChanged: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
 }
 
 struct ArchiveProgressView: View {
@@ -19,6 +23,7 @@ struct ArchiveProgressView: View {
     @ObservedObject var model: ArchiveProgressModel
     @ObservedObject private var store = SettingsStore.shared
     @Environment(\.colorScheme) private var colorScheme
+    @GestureState private var isDragging = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -29,10 +34,23 @@ struct ArchiveProgressView: View {
                 Text(model.title)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(percentText)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                if !percentText.isEmpty {
+                    Text(percentText)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    model.onClose?()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(LiquidGlassIconButtonStyle())
+                .scaleEffect(0.82)
+                .frame(width: 24, height: 24)
+                .help(model.running ? "关闭窗口（后台继续\(model.operationVerb)）" : "关闭")
+                .accessibilityLabel(model.running ? "关闭进度窗口并在后台继续\(model.operationVerb)" : "关闭")
             }
 
             progressBar
@@ -46,7 +64,7 @@ struct ArchiveProgressView: View {
 
             HStack(spacing: 10) {
                 if model.running {
-                    Text(model.fraction > 0 ? "解压中，请稍候…" : "正在准备…")
+                    Text((model.indeterminate || model.fraction > 0) ? model.runningStatusText : "正在准备…")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 } else {
@@ -73,6 +91,24 @@ struct ArchiveProgressView: View {
         }
         .padding(16)
         .frame(width: Self.panelSize.width, height: Self.panelSize.height)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .updating($isDragging) { _, state, _ in
+                    state = true
+                }
+                .onChanged { _ in
+                    model.onDragChanged?(NSEvent.mouseLocation)
+                }
+                .onEnded { _ in
+                    model.onDragEnded?()
+                }
+        )
+        .onChange(of: isDragging) { active in
+            if !active {
+                model.onDragEnded?()
+            }
+        }
         .liquidGlassPanel(cornerRadius: 18)
         .preferredColorScheme(store.settings.interfaceAppearance.colorScheme)
     }
@@ -115,10 +151,10 @@ struct ArchiveProgressView: View {
 }
 
 final class ArchiveProgressPanel: NSPanel {
-    var onCancel: (() -> Void)?
+    var onClose: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { onCancel?() }
+    override func cancelOperation(_ sender: Any?) { onClose?() }
 }
 
 final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
@@ -128,6 +164,9 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
     private var hideWork: DispatchWorkItem?
     private var beganAt = Date()
     private var finished = false
+    private var dismissedByUser = false
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
     private var keyMonitor: Any?
 
     var onCancel: (() -> Void)?
@@ -135,21 +174,36 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
     var isVisible: Bool { panel?.isVisible ?? false }
     var contentView: NSView? { panel?.contentView }
 
-    func begin(title: String) {
+    func begin(title: String,
+               indeterminate: Bool = false,
+               operationVerb: String = "解压",
+               runningStatusText: String? = nil,
+               canCancel: Bool = true) {
         beganAt = Date()
         finished = false
+        dismissedByUser = false
+        dragStartMouse = nil
+        dragStartOrigin = nil
         model.title = title
         model.detail = ""
         model.fraction = 0
-        model.indeterminate = false
+        model.indeterminate = indeterminate
         model.running = true
         model.success = true
-        model.canCancel = true
+        model.canCancel = canCancel
+        model.operationVerb = operationVerb
+        model.runningStatusText = runningStatusText ?? "\(operationVerb)中，请稍候…"
         model.onCancel = { [weak self] in
             self?.onCancel?()
         }
         model.onClose = { [weak self] in
-            self?.hide()
+            self?.dismissByUser()
+        }
+        model.onDragChanged = { [weak self] mouse in
+            self?.handleDrag(to: mouse)
+        }
+        model.onDragEnded = { [weak self] in
+            self?.endDrag()
         }
 
         showWork?.cancel()
@@ -168,7 +222,7 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         model.fraction = fraction
         model.indeterminate = false
         if let detail, !detail.isEmpty { model.detail = detail }
-        if !isVisible, Date().timeIntervalSince(beganAt) > 0.35 {
+        if !dismissedByUser, !isVisible, Date().timeIntervalSince(beganAt) > 0.35 {
             show()
         }
     }
@@ -177,7 +231,9 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         guard !finished else { return }
         model.indeterminate = true
         if let detail, !detail.isEmpty { model.detail = detail }
-        if !isVisible, Date().timeIntervalSince(beganAt) > 0.35 { show() }
+        if !dismissedByUser, !isVisible, Date().timeIntervalSince(beganAt) > 0.35 {
+            show()
+        }
     }
 
     func finish(success: Bool, message: String, cancelled: Bool = false) {
@@ -186,13 +242,14 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         model.running = false
         model.success = success
         model.fraction = success ? 1 : model.fraction
+        let verb = model.operationVerb
         let title: String
         if cancelled {
-            title = "已取消解压"
+            title = "已取消\(verb)"
         } else {
-            title = success ? "已解压" : "解压失败"
+            title = success ? "已\(verb)" : "\(verb)失败"
         }
-        model.title = model.title.replacingOccurrences(of: "正在解压", with: title)
+        model.title = model.title.replacingOccurrences(of: "正在\(verb)", with: title)
         model.indeterminate = false
         model.detail = message
         if isVisible {
@@ -205,11 +262,16 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    func applyAppearance(_ mode: InterfaceAppearance) {
+        panel?.appearance = mode.nsAppearance
+    }
+
     func hide() {
         hideWork?.cancel()
         hideWork = nil
         showWork?.cancel()
         showWork = nil
+        endDrag()
         removeKeyMonitor()
         guard let panel else { return }
         panel.orderOut(nil)
@@ -217,8 +279,32 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         self.panel = nil
     }
 
+    private func dismissByUser() {
+        dismissedByUser = true
+        hide()
+    }
+
+    private func handleDrag(to mouse: NSPoint) {
+        guard let panel else { return }
+        if dragStartMouse == nil || dragStartOrigin == nil {
+            dragStartMouse = mouse
+            dragStartOrigin = panel.frame.origin
+        }
+        guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
+        let origin = NSPoint(
+            x: startOrigin.x + (mouse.x - startMouse.x),
+            y: startOrigin.y + (mouse.y - startMouse.y)
+        )
+        panel.setFrameOrigin(origin)
+    }
+
+    private func endDrag() {
+        dragStartMouse = nil
+        dragStartOrigin = nil
+    }
+
     private func show() {
-        guard !finished, panel == nil else { return }
+        guard !finished, !dismissedByUser, panel == nil else { return }
         let panel = ArchiveProgressPanel(
             contentRect: NSRect(origin: .zero, size: ArchiveProgressView.panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -229,12 +315,13 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.isMovableByWindowBackground = true
+        panel.isMovable = true
+        panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.appearance = SettingsStore.shared.settings.interfaceAppearance.nsAppearance
-        panel.onCancel = { [weak self] in self?.onCancel?() }
+        panel.onClose = { [weak self] in self?.dismissByUser() }
         panel.delegate = self
 
         let hosting = NSHostingController(rootView: ArchiveProgressView(model: model))
@@ -256,12 +343,11 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53, let self else { return event }
-            if self.model.running {
-                self.onCancel?()
-            } else {
-                self.hide()
-            }
+            guard event.keyCode == 53,
+                  let self,
+                  let panel = self.panel,
+                  event.window === panel else { return event }
+            self.dismissByUser()
             return nil
         }
     }
@@ -273,7 +359,19 @@ final class ArchiveProgressPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    deinit {
+        showWork?.cancel()
+        hideWork?.cancel()
+        removeKeyMonitor()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        showWork?.cancel()
+        showWork = nil
+        hideWork?.cancel()
+        hideWork = nil
+        endDrag()
+        removeKeyMonitor()
         panel = nil
     }
 }

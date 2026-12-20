@@ -82,12 +82,18 @@ enum ArchiveFormats {
 
         // name.part01.rar / name.part1.rar
         if let m = captures(#"^(.*)\.part(\d+)\.rar$"#, name), let base = m.first,
-           let index = Int(m.last ?? ""), (0...999_999).contains(index) {
+           let digits = m.last, let index = Int(digits), (0...999_999).contains(index) {
             let pattern = #"^\#(NSRegularExpression.escapedPattern(for: base))\.part(\d+)\.rar$"#
             let matches = numberedFiles(siblings, pattern: pattern)
-            guard !matches.isEmpty else { return nil }
-            let first = matches.min(by: { $0.index < $1.index })
-            return first.map { VolumeInfo(first: dir.appendingPathComponent($0.name), index: index, count: matches.count) }
+            guard let minMatch = matches.min(by: { $0.index < $1.index }) else { return nil }
+            let firstURL: URL
+            if minMatch.index > 1 {
+                let padded = String(format: "%0\(digits.count)d", 1)
+                firstURL = dir.appendingPathComponent("\(base).part\(padded).rar")
+            } else {
+                firstURL = dir.appendingPathComponent(minMatch.name)
+            }
+            return VolumeInfo(first: firstURL, index: index, count: matches.count)
         }
 
         // name.r00 / name.r01：第一卷是 name.rar
@@ -102,12 +108,18 @@ enum ArchiveFormats {
 
         // name.7z.001 / name.zip.001 / name.001
         if let m = captures(#"^(.*)\.(\d{3,})$"#, name), let base = m.first,
-           let index = Int(m.last ?? ""), (0...999_999).contains(index) {
+           let digits = m.last, let index = Int(digits), (0...999_999).contains(index) {
             let pattern = #"^\#(NSRegularExpression.escapedPattern(for: base))\.\d{3,}$"#
             let matches = numberedFiles(siblings, pattern: pattern)
-            guard !matches.isEmpty else { return nil }
-            let first = matches.min(by: { $0.index < $1.index })
-            return first.map { VolumeInfo(first: dir.appendingPathComponent($0.name), index: index, count: matches.count) }
+            guard let minMatch = matches.min(by: { $0.index < $1.index }) else { return nil }
+            let firstURL: URL
+            if minMatch.index > 1 {
+                let padded = String(format: "%0\(digits.count)d", 1)
+                firstURL = dir.appendingPathComponent("\(base).\(padded)")
+            } else {
+                firstURL = dir.appendingPathComponent(minMatch.name)
+            }
+            return VolumeInfo(first: firstURL, index: index, count: matches.count)
         }
 
         // name.z01 ... name.zip（WinZip 分卷：第一卷是 .z01）

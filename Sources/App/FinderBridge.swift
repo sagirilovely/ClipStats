@@ -62,6 +62,11 @@ final class FinderBridge {
             guard let path = value("path") else { return }
             ArchiveCoordinator.shared.handleArchive(path: path, action: .extract)
 
+        case "archivecompress":
+            let paths = items.filter { $0.name == "path" }.compactMap(\.value)
+            guard !paths.isEmpty else { return }
+            ArchiveCoordinator.shared.handleCompress(paths: paths)
+
         default:
             break
         }

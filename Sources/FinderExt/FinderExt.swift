@@ -14,6 +14,7 @@ final class ClipStatsFinder: FIFinderSync {
         case newFilePanel = 4
         case browseArchive = 5
         case extractArchive = 6
+        case compressArchive = 7
         /// 编辑器项用 100 + 序号，因为 tag 只能存 Int
         static let editorBase = 100
     }
@@ -60,11 +61,17 @@ final class ClipStatsFinder: FIFinderSync {
             }
         }
 
-        if let archive = archiveURL(selected: selected, targeted: targeted) {
+        let archive = archiveURL(selected: selected, targeted: targeted)
+        if archive != nil || !selected.isEmpty {
             submenu.addItem(.separator())
+        }
+        if let archive {
             submenu.addItem(makeItem("浏览并解压…", tag: Command.browseArchive.rawValue))
             submenu.addItem(makeItem("解压到…", tag: Command.extractArchive.rawValue))
             log("menu: archive=\(archive.path)")
+        }
+        if !selected.isEmpty {
+            submenu.addItem(makeItem("压缩…", tag: Command.compressArchive.rawValue))
         }
 
         if context.allowCreate, context.directory != nil {
@@ -104,6 +111,13 @@ final class ClipStatsFinder: FIFinderSync {
             return
         }
 
+        if sender.tag == Command.compressArchive.rawValue {
+            guard !selected.isEmpty else { return }
+            let queryItems = selected.map { URLQueryItem(name: "path", value: $0.path) }
+            send(host: "archivecompress", queryItems: queryItems)
+            return
+        }
+
         if sender.tag >= Command.editorBase {
             let index = sender.tag - Command.editorBase
             let editors = FinderEditors.installed()
@@ -129,7 +143,7 @@ final class ClipStatsFinder: FIFinderSync {
             guard let directory = context.directory, context.allowCreate else { return }
             send(host: "panel", items: ["dir": directory.path])
 
-        case .browseArchive, .extractArchive:
+        case .browseArchive, .extractArchive, .compressArchive:
             // 上面已经按 tag 提前处理，这里只是让 switch 完整。
             break
         }
@@ -188,10 +202,14 @@ final class ClipStatsFinder: FIFinderSync {
     // MARK: - 发送
 
     private func send(host: String, items: [String: String]) {
+        send(host: host, queryItems: items.map { URLQueryItem(name: $0.key, value: $0.value) })
+    }
+
+    private func send(host: String, queryItems: [URLQueryItem]) {
         var components = URLComponents()
         components.scheme = "clipstats"
         components.host = host
-        components.queryItems = items.map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = queryItems
         guard let url = components.url else {
             log("send: 无法构造 URL host=\(host)")
             return

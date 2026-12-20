@@ -35,7 +35,7 @@ final class ArchiveBrowserModel: ObservableObject {
     }
 
     var selectedSize: Int64 {
-        selectedEntries.reduce(0) { $0 + max(0, $1.size) }
+        selectedEntries.reduce(0) { $0.saturatingAdd(max(0, $1.size)) }
     }
 
     func selectAll() {

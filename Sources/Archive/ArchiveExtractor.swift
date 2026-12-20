@@ -85,7 +85,7 @@ final class ArchiveExtractionTask {
                         "-xvf", archive.path, "-C", temp.path]
             if let selected, !selected.isEmpty {
                 args.append("--")
-                args.append(contentsOf: selected.map(\.displayPath))
+                args.append(contentsOf: selected.map(\.path))
             }
             stages = [ArchiveStage(executable: bsdtar, args: args, stdinText: nil)]
 
@@ -137,7 +137,6 @@ final class ArchiveExtractionTask {
     // MARK: - 结果处理
 
     private func handle(_ result: ArchiveCommandResult) {
-        completed = true
         guard let temp = tempURL else { return }
 
         if cancelled || result.cancelled {
@@ -181,7 +180,10 @@ final class ArchiveExtractionTask {
 
         // 成功（退出码 1 = 有警告但已解出大部分内容）
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                try? FileManager.default.removeItem(at: temp)
+                return
+            }
             do {
                 let moved = try self.moveIntoPlace(from: temp)
                 self.cleanup(temp)
@@ -282,11 +284,25 @@ final class ArchiveExtractionTask {
             return target
         }
 
-        let sourceIsDir = (try? source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-        let targetIsDir = (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let sourceIsDir = Self.isRealDirectory(source.path)
+        let targetIsDir = Self.isRealDirectory(target.path)
 
         switch policy {
         case .skip:
+            if sourceIsDir && targetIsDir {
+                let children = try fileManager.contentsOfDirectory(
+                    at: source, includingPropertiesForKeys: nil, options: []
+                )
+                var movedAny = false
+                for child in children {
+                    if try moveItem(child, to: target.appendingPathComponent(child.lastPathComponent),
+                                    policy: .skip, topLevel: false) != nil {
+                        movedAny = true
+                    }
+                }
+                try? fileManager.removeItem(at: source)
+                return movedAny ? target : nil
+            }
             try? fileManager.removeItem(at: source)
             return nil
 
@@ -323,7 +339,6 @@ final class ArchiveExtractionTask {
     }
 
     private func uniqueURL(for url: URL, isDirectory: Bool) -> URL {
-        let fileManager = FileManager.default
         guard Self.pathExists(url.path) else { return url }
         let directory = url.deletingLastPathComponent()
         let ext = isDirectory ? "" : url.pathExtension
@@ -334,7 +349,7 @@ final class ArchiveExtractionTask {
         while true {
             let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
             let candidate = directory.appendingPathComponent(name)
-            if !fileManager.fileExists(atPath: candidate.path) {
+            if !Self.pathExists(candidate.path) {
                 return candidate
             }
             index += 1
@@ -459,5 +474,11 @@ final class ArchiveExtractionTask {
     private static func pathExists(_ path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0
+    }
+
+    private static func isRealDirectory(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFDIR
     }
 }
