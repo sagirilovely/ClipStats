@@ -69,6 +69,7 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | **Built-in EN ↔ ZH Translator** | **✅ On-device system translation (macOS 15+)** | — | — | — | — |
 | **Finder Archive Compress & Extract** | **✅ Encrypted / split-volume compress & extract (ZIP/7z/RAR)** | — | — | — | — |
 | **High-Performance Image Viewer (40MB+)** | **✅ Two-stage tiled rendering + GIF/SVG/RAW + vector annotations** | — | — | — | — |
+| **Region Screenshot & Floating Pin** | **✅ ScreenCaptureKit multi-display capture + magnifier + step badges + Pin** | — | — | — | — |
 | **Xcode-Free CLI Build** | **✅ Instant (Makefile + swiftc)** | ⚠️ Requires Xcode | ⚠️ Requires Xcode | ❌ Proprietary | ❌ Proprietary |
 | **Open Source & Free** | **✅ MIT source (bundled 7-Zip is LGPL), zero telemetry** | ✅ MIT License | ✅ MIT License | ❌ Paid Subscription | ❌ Paid Subscription |
 
@@ -151,8 +152,15 @@ Mac power users and developers often struggle with two notorious menu bar issues
 - **Built for 40MB+ ultra-high-res images**: Uses **two-stage decoding + `CATiledLayer` (512×512 tiles)** to bypass macOS Metal's `16,384 px` single-texture limit. Opens screen-sized previews in ~100ms and streams 8-bit Display P3 tiles on zoom without stalling or crashing like macOS Preview.
 - **Broad format coverage, zero external deps**: Powered by ImageIO / CoreImage / WebKit — supports JPEG, PNG, HEIC, WebP, AVIF, 16-bit & multi-page TIFF, BMP, PSD, OpenEXR, **animated GIF / WebP / APNG** (streaming ring-buffer playback), **SVG** (sandboxed JS-disabled `WKWebView`), and **camera RAW** (instant embedded preview + one-click full `CIRAWFilter` decode).
 - **Smooth zoom & folder browsing**: Native trackpad pinch-to-zoom, `⌘` + scroll focus zoom, double-click 1:1 / fit toggle, 90° rotation, and `←` / `→` neighbor navigation with background prefetching.
-- **Non-destructive annotations & anti-OOM export**: Arrow, rectangle, ellipse, freehand, highlighter, text, mosaic, and Gaussian blur with unlimited `⌘Z` / `⌘⇧Z` undo/redo. `⌘S` **defaults to Save As Copy** (format & Original/8K/4K cap, using Core Image GPU tiled export for huge images), plus confirmation-gated Overwrite Original and `⌘C` copy.
+- **Non-destructive annotations & anti-OOM export**: Arrow, rectangle, ellipse, freehand, highlighter, text, **step counter badges**, mosaic, and Gaussian blur with unlimited `⌘Z` / `⌘⇧Z` undo/redo. `⌘S` **defaults to Save As Copy** (format & Original/8K/4K cap, using Core Image GPU tiled export for huge images), plus confirmation-gated Overwrite Original and `⌘C` copy.
 - **Drop-in Preview replacement**: Registers `CFBundleDocumentTypes` in `Info.plist`, with one-click default viewer setup and single/multi-window toggle (multi-window by default) in **Settings › Integration**. Temporarily shows a Dock icon (`⌘Tab` support) while viewer windows are open and returns to pure menu-bar mode once all are closed.
+
+### 10. ✂️ Region Screenshot & Floating Pin
+- **Instant multi-display freeze**: Pure native `ScreenCaptureKit` (`SCScreenshotManager` on macOS 14+ with `SCStream` fallback on macOS 13) captures every connected Retina display in parallel. Trigger anywhere with **`⌥A`** (customizable in **Settings › Hotkeys**) to freeze menus, tooltips, and animations in place.
+- **Smart window snapping & pixel magnifier**: Hovering highlights windows under the pointer (single-click to capture a window, drag for custom regions, 8 resize handles, arrow-key 1px nudging, `⌘A` full display). Includes a live `11×11` pixel loupe and HEX color picker — press **`C`** to copy `#RRGGBB`.
+- **In-place vector annotation (with auto-incrementing step badges)**: Liquid Glass toolbar floats beside the selection with **rectangle, ellipse, arrow, freehand, highlighter, mosaic, blur, text, and step badges (click for numbered circle ①②③, drag to extend a callout pointer)**, 7 preset colors, 3 stroke weights, and `⌘Z` / `⇧⌘Z` undo/redo.
+- **Floating Pin windows**: Press **`P`** (or click Pin) to float the screenshot always-on-top right where you captured it. Supports multiple simultaneous pins, free dragging, scroll/pinch zoom (20%–500%), **`⌥ + scroll` opacity adjustment (20%–100%)**, double-click thumbnail collapse, 90° rotation, Follow All Spaces, and right-click **re-annotation mode**.
+- **Deep clipboard synergy**: Press **`⌥⌘P`** to pin the current clipboard image straight to your screen, or click the Pin button on any image entry in Clipboard History. Clicking Save silently writes PNGs to `~/Pictures/ClipStats` (customizable in Settings; hold `⇧` or press `⇧⌘S` for Save As).
 
 ---
 

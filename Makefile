@@ -13,7 +13,7 @@ SEVENZIP_LICENSE := $(BUILD_DIR)/tools/7zip-license.txt
 SOURCES := $(shell find Sources -name '*.swift' -not -path 'Sources/FinderExt/*')
 SWIFTC  := swiftc
 ARCH    ?= $(shell uname -m)
-FLAGS   := -O -swift-version 5 -module-cache-path $(BUILD_DIR)/mcache -target $(ARCH)-apple-macos13.0 -framework FinderSync
+FLAGS   := -O -swift-version 5 -module-cache-path $(BUILD_DIR)/mcache -target $(ARCH)-apple-macos13.0 -framework FinderSync -framework ScreenCaptureKit
 
 .PHONY: all build bundle run install uninstall package dmg clean icon
 

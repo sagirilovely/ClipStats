@@ -709,71 +709,121 @@ struct SettingsView: View {
     private var hotkeyTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GlassCard(title: "呼出全局面板快捷键", icon: "command", tint: .blue) {
+                GlassCard(title: "全局快捷键", icon: "command", tint: .blue) {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("基于 Carbon 全局事件注册，随时随地一键呼出剪贴板历史，无需辅助功能（Accessibility）权限。")
+                        Text("基于 Carbon 全局事件注册，无需辅助功能（Accessibility）权限。每个快捷键要求至少包含一个修饰键（⌘ / ⌥ / ⌃ / ⇧）。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
 
-                        HStack(spacing: 14) {
-                            Text("当前快捷键")
-                                .font(.system(size: 12.5))
-
-                            Text(store.settings.hotKey?.display ?? "未设置")
-                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Color.primary.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8)
-                                )
-
-                            Spacer()
+                        if let conflict = viewModel.hotKeyConflictMessage {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(conflict)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
 
-                        HStack(spacing: 10) {
-                            Button {
-                                if viewModel.recording {
-                                    viewModel.stopRecording()
-                                } else {
-                                    viewModel.startRecording(store: store)
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if viewModel.recording {
-                                        Circle().fill(Color.red).frame(width: 8, height: 8)
-                                    }
-                                    Text(viewModel.recording ? "请按下组合键…（Esc 取消）" : "录制新快捷键")
-                                }
-                                .font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(viewModel.recording ? Color.red.opacity(0.12) : Color.blue.opacity(0.15))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(viewModel.recording ? Color.red.opacity(0.4) : Color.blue.opacity(0.3), lineWidth: 0.8)
-                                )
-                                .foregroundStyle(viewModel.recording ? Color.red : Color.blue)
-                            }
-                            .buttonStyle(.plain)
+                        hotKeyRow(
+                            slot: .clipboardPanel,
+                            subtitle: "随时随地呼出剪贴板历史面板",
+                            defaultConfig: .optionCommandV
+                        )
 
-                            Button("清除") {
-                                store.set { $0.hotKey = nil }
-                            }
-                            .font(.system(size: 12))
-                            .disabled(store.settings.hotKey == nil)
-                        }
+                        Divider().opacity(0.25)
 
-                        Text("要求至少包含一个修饰键（⌘ Command / ⌥ Option / ⌃ Control / ⇧ Shift）。")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                        hotKeyRow(
+                            slot: .screenshot,
+                            subtitle: "冻结全屏进行区域框选、标注、取色或钉住悬浮",
+                            defaultConfig: .optionA
+                        )
+
+                        Divider().opacity(0.25)
+
+                        hotKeyRow(
+                            slot: .pinClipboard,
+                            subtitle: "将当前系统剪贴板中的图片直接钉到屏幕最顶层",
+                            defaultConfig: .optionCommandP
+                        )
                     }
                 }
             }
             .padding(18)
+        }
+    }
+
+    private func hotKeyRow(slot: HotKeySlot, subtitle: String, defaultConfig: HotKeyConfig) -> some View {
+        let current = viewModel.hotKey(for: slot, in: store.settings)
+        let isRecording = viewModel.recordingSlot == slot
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(slot.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Text(current?.display ?? "未设置")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4.5)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8)
+                    )
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    if isRecording {
+                        viewModel.stopRecording()
+                    } else {
+                        viewModel.startRecording(slot: slot, store: store)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isRecording {
+                            Circle().fill(Color.red).frame(width: 7, height: 7)
+                        }
+                        Text(isRecording ? "请按下组合键…（Esc 取消）" : "录制快捷键")
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(isRecording ? Color.red.opacity(0.12) : Color.blue.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(isRecording ? Color.red.opacity(0.4) : Color.blue.opacity(0.3), lineWidth: 0.8)
+                    )
+                    .foregroundStyle(isRecording ? Color.red : Color.blue)
+                }
+                .buttonStyle(.plain)
+
+                Button("恢复默认 (\(defaultConfig.display))") {
+                    viewModel.setHotKey(defaultConfig, for: slot, in: store)
+                }
+                .font(.system(size: 11.5))
+                .disabled(current == defaultConfig)
+
+                Button("清除") {
+                    viewModel.setHotKey(nil, for: slot, in: store)
+                }
+                .font(.system(size: 11.5))
+                .disabled(current == nil)
+            }
         }
     }
 
@@ -865,6 +915,78 @@ struct SettingsView: View {
                                 Text("设为常见格式默认看图应用").font(.system(size: 11.5, weight: .medium))
                             }
                             .buttonStyle(LiquidGlassButtonStyle())
+                        }
+                    }
+                }
+
+                GlassCard(title: "区域截图与悬浮贴图", icon: "camera.viewfinder", tint: .teal) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 8) {
+                            let granted = viewModel.screenRecordingGranted
+                            Circle()
+                                .fill(granted ? Color.green : Color.orange)
+                                .frame(width: 8, height: 8)
+                            Text(granted ? "已授予录屏与系统录音权限" : "尚未授予录屏权限（首次截图前需在系统设置中勾选 ClipStats）")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Spacer()
+                            Button("重新检测") {
+                                viewModel.refreshScreenRecordingPermission()
+                            }
+                            .font(.system(size: 11))
+                        }
+                        .onAppear { viewModel.refreshScreenRecordingPermission() }
+                        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                            viewModel.refreshScreenRecordingPermission()
+                        }
+
+                        Text("基于 ScreenCaptureKit 多屏原生抓帧，支持自由框选、智能窗口吸附、放大镜取色（按 C 复制 HEX）、画笔/框框/箭头/马赛克/序号就地标注，以及可缩放调透明度的悬浮贴图。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+
+                        Toggle("自动识别并高亮鼠标下的窗口（单击直接选窗口）", isOn: binding(\.screenshotDetectWindows))
+                            .font(.system(size: 12.5))
+
+                        Toggle("框选时显示像素放大镜与取色器（按 C 复制色值）", isOn: binding(\.screenshotShowMagnifier))
+                            .font(.system(size: 12.5))
+
+                        Toggle("悬浮贴图默认跟随所有桌面空间（Spaces）", isOn: binding(\.screenshotPinFollowSpaces))
+                            .font(.system(size: 12.5))
+
+                        HStack(spacing: 8) {
+                            Text("默认保存目录")
+                                .font(.system(size: 12))
+                            Text((store.settings.resolvedScreenshotSaveDirectory.path as NSString).abbreviatingWithTildeInPath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("选择…") {
+                                chooseScreenshotSaveDirectory()
+                            }
+                            .font(.system(size: 11.5))
+                            if !store.settings.screenshotSaveDirectory.isEmpty {
+                                Button("恢复默认") {
+                                    store.set { $0.screenshotSaveDirectory = "" }
+                                }
+                                .font(.system(size: 11.5))
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    ScreenshotCoordinator.shared.startRegionCapture()
+                                }
+                            } label: {
+                                Text("立即区域截图").font(.system(size: 11.5, weight: .medium))
+                            }
+                            .buttonStyle(LiquidGlassButtonStyle())
+
+                            Button("打开录屏权限设置…") {
+                                ScreenCaptureEngine.openScreenRecordingSettings()
+                            }
+                            .font(.system(size: 11.5))
                         }
                     }
                 }
@@ -1032,6 +1154,18 @@ struct SettingsView: View {
               store.settings.segments.indices.contains(target) else { return }
         store.set { settings in
             settings.segments.swapAt(index, target)
+        }
+    }
+    private func chooseScreenshotSaveDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择截图默认保存目录"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = store.settings.resolvedScreenshotSaveDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            store.set { $0.screenshotSaveDirectory = url.path }
         }
     }
 }

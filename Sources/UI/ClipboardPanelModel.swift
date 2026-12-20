@@ -70,6 +70,7 @@ final class ClipboardPanelModel: ObservableObject {
     }
 
     var onRestore: ((ClipboardStore.Item) -> Void)?
+    var onPinImageToScreen: ((ClipboardStore.Item) -> Void)?
     var onRequestSettings: (() -> Void)?
     /// 由 AppDelegate 注入：切换到「正在运行的应用程序」面板
     var onSwitchToRunningApps: (() -> Void)?
@@ -134,6 +135,10 @@ final class ClipboardPanelModel: ObservableObject {
 
     func restore(_ item: ClipboardStore.Item) {
         onRestore?(item)
+    }
+
+    func pinToScreen(_ item: ClipboardStore.Item) {
+        onPinImageToScreen?(item)
     }
 
     func togglePin(_ item: ClipboardStore.Item) {

@@ -21,12 +21,12 @@ mkdir -p "$BUILD" "$DIST" "$BUILD/mcache"
 ./scripts/fetch-7zip.sh
 
 swiftc -O -swift-version 5 -module-cache-path "$BUILD/mcache" \
-    -target "arm64-apple-${DEPLOY_TARGET}" -framework FinderSync $SOURCES -o "$BUILD/${APP_NAME}-arm64"
+    -target "arm64-apple-${DEPLOY_TARGET}" -framework FinderSync -framework ScreenCaptureKit $SOURCES -o "$BUILD/${APP_NAME}-arm64"
 
 case "$ARCH" in
   universal)
     swiftc -O -swift-version 5 -module-cache-path "$BUILD/mcache" \
-        -target "x86_64-apple-${DEPLOY_TARGET}" -framework FinderSync $SOURCES -o "$BUILD/${APP_NAME}-x86_64"
+        -target "x86_64-apple-${DEPLOY_TARGET}" -framework FinderSync -framework ScreenCaptureKit $SOURCES -o "$BUILD/${APP_NAME}-x86_64"
     lipo -create -output "$BUILD/${APP_NAME}-universal" \
         "$BUILD/${APP_NAME}-arm64" "$BUILD/${APP_NAME}-x86_64"
     BIN="$BUILD/${APP_NAME}-universal"
@@ -36,7 +36,7 @@ case "$ARCH" in
     ;;
   x86_64)
     swiftc -O -swift-version 5 -module-cache-path "$BUILD/mcache" \
-        -target "x86_64-apple-${DEPLOY_TARGET}" -framework FinderSync $SOURCES -o "$BUILD/${APP_NAME}-x86_64"
+        -target "x86_64-apple-${DEPLOY_TARGET}" -framework FinderSync -framework ScreenCaptureKit $SOURCES -o "$BUILD/${APP_NAME}-x86_64"
     BIN="$BUILD/${APP_NAME}-x86_64"
     ;;
   *)

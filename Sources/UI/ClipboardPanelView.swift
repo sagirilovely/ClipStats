@@ -147,6 +147,7 @@ struct ClipboardPanelView: View {
                                 thumbnail: { model.thumbnail(for: item) },
                                 hovered: model.hoveredID == item.id,
                                 onSelect: { model.restore(item) },
+                                onPinToScreen: item.kind == .image ? { model.pinToScreen(item) } : nil,
                                 onTogglePin: { model.togglePin(item) },
                                 onDelete: { model.delete(item) },
                                 onHoverChange: { model.setHovered(item.id, $0) }
@@ -290,6 +291,7 @@ private struct ClipRow: View {
     let thumbnail: () -> NSImage?
     let hovered: Bool
     let onSelect: () -> Void
+    let onPinToScreen: (() -> Void)?
     let onTogglePin: () -> Void
     let onDelete: () -> Void
     let onHoverChange: (Bool) -> Void
@@ -347,6 +349,21 @@ private struct ClipRow: View {
 
             // 悬停操作按钮组：常驻布局，仅切换透明度（避免插入/移除导致整行重排）
             HStack(spacing: 4) {
+                if let onPinToScreen {
+                    Button {
+                        onPinToScreen()
+                    } label: {
+                        Image(systemName: "pip.enter")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(5)
+                            .background(Color.primary.opacity(0.06))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("将此图片钉在屏幕上悬浮")
+                }
+
                     Button {
                         onTogglePin()
                     } label: {

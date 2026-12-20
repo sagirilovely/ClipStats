@@ -142,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.monitor.restore(item)
             self?.panelController.hide()
         }
+        model.onPinImageToScreen = { [weak self] item in
+            self?.panelController.hide()
+            ScreenshotCoordinator.shared.pinClipboardItem(item)
+        }
         model.onRequestSettings = { [weak self] in
             self?.panelController.hide()
             self?.openSettings()
@@ -702,6 +706,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MusicLibrary.shared.saveNow()
         ArchiveCoordinator.shared.cancelAll()
         ImageViewerCoordinator.shared.closeAll()
+        ScreenshotCoordinator.shared.cancelActiveSession()
+        ScreenshotCoordinator.shared.closeAllPins()
         appsController?.hide()
         appsController?.model.cancelPendingVerifications()
         GlobalHotKeyManager.shared.unregister()
@@ -775,6 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updatePanelController.applyAppearance(settings.interfaceAppearance)
             ArchiveCoordinator.shared.applyAppearance(settings.interfaceAppearance)
             ImageViewerCoordinator.shared.applyAppearance(settings.interfaceAppearance)
+            ScreenshotCoordinator.shared.applyAppearance(settings.interfaceAppearance)
             settingsWindow?.applyAppearance(settings.interfaceAppearance)
         }
 
@@ -795,11 +802,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController.model.paused = settings.clipboardPaused
 
         if previous == nil || previous?.hotKey != settings.hotKey {
-            GlobalHotKeyManager.shared.register(settings.hotKey) { [weak self] in
+            let ok = GlobalHotKeyManager.shared.register(settings.hotKey, for: .clipboardPanel) { [weak self] in
                 guard let self else { return }
                 self.appsController?.hide()
                 self.musicController?.hide()
                 self.panelController.toggle(anchor: self.statusBar.anchorFrame)
+            }
+            if !ok, previous != nil, let display = settings.hotKey?.display {
+                FinderHUD.showFailure("快捷键 \(display) 注册失败，可能已被其他应用占用")
+            }
+        }
+
+        if previous == nil || previous?.screenshotHotKey != settings.screenshotHotKey {
+            let ok = GlobalHotKeyManager.shared.register(settings.screenshotHotKey, for: .screenshot) { [weak self] in
+                self?.triggerRegionScreenshot()
+            }
+            if !ok, previous != nil, let display = settings.screenshotHotKey?.display {
+                FinderHUD.showFailure("快捷键 \(display) 注册失败，可能已被其他应用占用")
+            }
+        }
+
+        if previous == nil || previous?.pinClipboardHotKey != settings.pinClipboardHotKey {
+            let ok = GlobalHotKeyManager.shared.register(settings.pinClipboardHotKey, for: .pinClipboard) { [weak self] in
+                self?.triggerPinClipboardImage()
+            }
+            if !ok, previous != nil, let display = settings.pinClipboardHotKey?.display {
+                FinderHUD.showFailure("快捷键 \(display) 注册失败，可能已被其他应用占用")
             }
         }
 
@@ -869,6 +897,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let shotHint = store.settings.screenshotHotKey.map { "  \($0.display)" } ?? ""
+        let screenshot = NSMenuItem(title: "区域截图\(shotHint)", action: #selector(startScreenshotFromMenu), keyEquivalent: "")
+        screenshot.target = self
+        menu.addItem(screenshot)
+
+        let pinHint = store.settings.pinClipboardHotKey.map { "  \($0.display)" } ?? ""
+        let pinClip = NSMenuItem(title: "将剪贴板图片钉到屏幕\(pinHint)", action: #selector(pinClipboardFromMenu), keyEquivalent: "")
+        pinClip.target = self
+        menu.addItem(pinClip)
+
+        let pinnedCount = ScreenshotCoordinator.shared.pinnedCount
+        if pinnedCount > 0 {
+            let closePins = NSMenuItem(title: "关闭全部悬浮贴图（\(pinnedCount)）", action: #selector(closeAllPinsFromMenu), keyEquivalent: "")
+            closePins.target = self
+            menu.addItem(closePins)
+        }
+
+        menu.addItem(.separator())
+
         let pauseTitle = store.settings.clipboardPaused ? "恢复记录" : "暂停记录"
         let pause = NSMenuItem(title: pauseTitle, action: #selector(togglePause), keyEquivalent: "")
         pause.target = self
@@ -916,6 +963,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         translationController.hide()
         updatePanelController.hide()
         musicController.show(anchor: statusBar.anchorFrame)
+    }
+
+    @objc private func startScreenshotFromMenu() {
+        triggerRegionScreenshot(delayForMenuClose: true)
+    }
+
+    @objc private func pinClipboardFromMenu() {
+        triggerPinClipboardImage()
+    }
+
+    @objc private func closeAllPinsFromMenu() {
+        ScreenshotCoordinator.shared.closeAllPins()
+    }
+
+    private func triggerRegionScreenshot(delayForMenuClose: Bool = false) {
+        let hadPopover = panelController.isVisible
+            || appsController.isVisible
+            || musicController.isVisible
+            || translationController.isVisible
+            || updatePanelController.isVisible
+        panelController.hide()
+        appsController.hide()
+        musicController.hide()
+        translationController.hide()
+        updatePanelController.hide()
+
+        if delayForMenuClose || hadPopover {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                ScreenshotCoordinator.shared.startRegionCapture()
+            }
+        } else {
+            ScreenshotCoordinator.shared.startRegionCapture()
+        }
+    }
+
+    private func triggerPinClipboardImage() {
+        panelController.hide()
+        appsController.hide()
+        musicController.hide()
+        ScreenshotCoordinator.shared.pinFromClipboard()
     }
 
     @objc private func togglePause() {

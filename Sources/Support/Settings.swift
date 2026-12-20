@@ -226,6 +226,18 @@ struct HotKeyConfig: Codable, Equatable, Hashable {
         modifiers: 2048 | 256,
         display: "⌥⌘V"
     )
+
+    static let optionA = HotKeyConfig(
+        keyCode: 0,
+        modifiers: 2048,
+        display: "⌥A"
+    )
+
+    static let optionCommandP = HotKeyConfig(
+        keyCode: 35,
+        modifiers: 2048 | 256,
+        display: "⌥⌘P"
+    )
 }
 
 // MARK: - 设置模型
@@ -280,9 +292,48 @@ struct AppSettings: Codable {
     /// 是否启用单窗口复用模式（默认 false：每张图片独立开窗，方便多图对比）
     var imageViewerSingleWindow: Bool = false
 
+    // 截图与贴图
+    /// 区域截图全局快捷键（默认 ⌥A）
+    var screenshotHotKey: HotKeyConfig? = .optionA
+    /// 将剪贴板图片直接钉到屏幕的全局快捷键（默认 ⌥⌘P）
+    var pinClipboardHotKey: HotKeyConfig? = .optionCommandP
+    /// 截图静默保存目录（为空时使用 ~/Pictures/ClipStats）
+    var screenshotSaveDirectory: String = ""
+    /// 区域截图时是否自动识别并高亮鼠标下的窗口
+    var screenshotDetectWindows: Bool = true
+    /// 区域截图时是否显示像素放大镜与取色器
+    var screenshotShowMagnifier: Bool = true
+    /// 钉住的悬浮贴图是否跟随所有桌面空间（Spaces）
+    var screenshotPinFollowSpaces: Bool = true
+
+    /// 实际生效的截图保存目录 URL
+    var resolvedScreenshotSaveDirectory: URL {
+        let trimmed = screenshotSaveDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true)
+        }
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Pictures", isDirectory: true)
+        return pictures.appendingPathComponent("ClipStats", isDirectory: true)
+    }
+
     // 系统
     var launchAtLogin: Bool = false
     var hotKey: HotKeyConfig? = .optionCommandV
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case segments, showCPUWithTemperature, barFontSize, temperatureMode, stabilizeBarWidth, networkVertical
+        case appearance, interfaceAppearance
+        case metricsInterval, thermalInterval, clipboardPollInterval
+        case clipboardEnabled, clipboardPaused, clipboardMaxItems, skipSensitive, maxImageBytes, previewFileContents, clipboardPanelHeight
+        case autoCheckUpdates
+        case musicFolders, musicVolume, musicSegmentOnlyWhilePlaying, musicPanelHeight
+        case imageViewerSingleWindow
+        case screenshotHotKey, pinClipboardHotKey, screenshotSaveDirectory, screenshotDetectWindows, screenshotShowMagnifier, screenshotPinFollowSpaces
+        case launchAtLogin, hotKey
+    }
 
     init() {}
 
@@ -315,8 +366,65 @@ struct AppSettings: Codable {
         musicSegmentOnlyWhilePlaying = (try? c.decodeIfPresent(Bool.self, forKey: .musicSegmentOnlyWhilePlaying)) ?? d.musicSegmentOnlyWhilePlaying
         musicPanelHeight = (try? c.decodeIfPresent(Double.self, forKey: .musicPanelHeight)) ?? d.musicPanelHeight
         imageViewerSingleWindow = (try? c.decodeIfPresent(Bool.self, forKey: .imageViewerSingleWindow)) ?? d.imageViewerSingleWindow
-        hotKey = (try? c.decodeIfPresent(HotKeyConfig.self, forKey: .hotKey)) ?? d.hotKey
+        screenshotSaveDirectory = (try? c.decodeIfPresent(String.self, forKey: .screenshotSaveDirectory)) ?? d.screenshotSaveDirectory
+        screenshotDetectWindows = (try? c.decodeIfPresent(Bool.self, forKey: .screenshotDetectWindows)) ?? d.screenshotDetectWindows
+        screenshotShowMagnifier = (try? c.decodeIfPresent(Bool.self, forKey: .screenshotShowMagnifier)) ?? d.screenshotShowMagnifier
+        screenshotPinFollowSpaces = (try? c.decodeIfPresent(Bool.self, forKey: .screenshotPinFollowSpaces)) ?? d.screenshotPinFollowSpaces
+        if c.contains(.screenshotHotKey) {
+            screenshotHotKey = try? c.decodeIfPresent(HotKeyConfig.self, forKey: .screenshotHotKey)
+        } else {
+            screenshotHotKey = d.screenshotHotKey
+        }
+        if c.contains(.pinClipboardHotKey) {
+            pinClipboardHotKey = try? c.decodeIfPresent(HotKeyConfig.self, forKey: .pinClipboardHotKey)
+        } else {
+            pinClipboardHotKey = d.pinClipboardHotKey
+        }
+        if c.contains(.hotKey) {
+            hotKey = try? c.decodeIfPresent(HotKeyConfig.self, forKey: .hotKey)
+        } else {
+            hotKey = d.hotKey
+        }
         normalize()
+    }
+
+    /// 显式编码三个可选快捷键字段（nil 写入 JSON null），保证用户点击「清除」后重启不会回退成默认值；
+    /// 同时兼容从旧版本（JSON 中完全缺少这些键）升级时自动填充默认快捷键。
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schemaVersion, forKey: .schemaVersion)
+        try c.encode(segments, forKey: .segments)
+        try c.encode(showCPUWithTemperature, forKey: .showCPUWithTemperature)
+        try c.encode(barFontSize, forKey: .barFontSize)
+        try c.encode(temperatureMode, forKey: .temperatureMode)
+        try c.encode(stabilizeBarWidth, forKey: .stabilizeBarWidth)
+        try c.encode(networkVertical, forKey: .networkVertical)
+        try c.encode(appearance, forKey: .appearance)
+        try c.encode(interfaceAppearance, forKey: .interfaceAppearance)
+        try c.encode(metricsInterval, forKey: .metricsInterval)
+        try c.encode(thermalInterval, forKey: .thermalInterval)
+        try c.encode(clipboardPollInterval, forKey: .clipboardPollInterval)
+        try c.encode(clipboardEnabled, forKey: .clipboardEnabled)
+        try c.encode(clipboardPaused, forKey: .clipboardPaused)
+        try c.encode(clipboardMaxItems, forKey: .clipboardMaxItems)
+        try c.encode(skipSensitive, forKey: .skipSensitive)
+        try c.encode(maxImageBytes, forKey: .maxImageBytes)
+        try c.encode(previewFileContents, forKey: .previewFileContents)
+        try c.encode(clipboardPanelHeight, forKey: .clipboardPanelHeight)
+        try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(musicFolders, forKey: .musicFolders)
+        try c.encode(musicVolume, forKey: .musicVolume)
+        try c.encode(musicSegmentOnlyWhilePlaying, forKey: .musicSegmentOnlyWhilePlaying)
+        try c.encode(musicPanelHeight, forKey: .musicPanelHeight)
+        try c.encode(imageViewerSingleWindow, forKey: .imageViewerSingleWindow)
+        try c.encode(screenshotHotKey, forKey: .screenshotHotKey)
+        try c.encode(pinClipboardHotKey, forKey: .pinClipboardHotKey)
+        try c.encode(screenshotSaveDirectory, forKey: .screenshotSaveDirectory)
+        try c.encode(screenshotDetectWindows, forKey: .screenshotDetectWindows)
+        try c.encode(screenshotShowMagnifier, forKey: .screenshotShowMagnifier)
+        try c.encode(screenshotPinFollowSpaces, forKey: .screenshotPinFollowSpaces)
+        try c.encode(launchAtLogin, forKey: .launchAtLogin)
+        try c.encode(hotKey, forKey: .hotKey)
     }
 
     mutating func normalize() {

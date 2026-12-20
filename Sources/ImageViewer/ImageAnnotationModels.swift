@@ -16,6 +16,7 @@ enum ImageAnnotationTool: String, CaseIterable, Identifiable {
     case freehand
     case highlighter
     case text
+    case step
     case mosaic
     case blur
 
@@ -30,6 +31,7 @@ enum ImageAnnotationTool: String, CaseIterable, Identifiable {
         case .freehand: return "画笔"
         case .highlighter: return "荧光笔"
         case .text: return "文字"
+        case .step: return "序号"
         case .mosaic: return "马赛克"
         case .blur: return "模糊"
         }
@@ -44,6 +46,7 @@ enum ImageAnnotationTool: String, CaseIterable, Identifiable {
         case .freehand: return "pencil.tip"
         case .highlighter: return "highlighter"
         case .text: return "textformat"
+        case .step: return "1.circle.fill"
         case .mosaic: return "squareshape.split.3x3"
         case .blur: return "aqi.medium"
         }
@@ -85,8 +88,21 @@ struct ImageAnnotation: Identifiable, Equatable {
         case ellipse(rect: CGRect)
         case freehand(points: [CGPoint], isHighlighter: Bool)
         case text(origin: CGPoint, text: String, fontSize: CGFloat)
+        /// 序号徽章：单击放置纯圆形序号，拖拽可拉出指向目标的尖角气泡
+        case step(center: CGPoint, pointer: CGPoint?, number: Int, radius: CGFloat)
         case mosaic(rect: CGRect, blockSize: CGFloat)
         case blur(rect: CGRect, radius: CGFloat)
+    }
+
+    /// 计算下一个自动递增的序号值（取现有最大序号 + 1，没有则从 1 开始）
+    static func nextStepNumber(in annotations: [ImageAnnotation]) -> Int {
+        var maxNum = 0
+        for item in annotations {
+            if case .step(_, _, let n, _) = item.kind {
+                maxNum = max(maxNum, n)
+            }
+        }
+        return maxNum + 1
     }
 
     let id: UUID
@@ -143,6 +159,13 @@ struct ImageAnnotation: Identifiable, Equatable {
             let padY = fontSize * 0.18
             return CGRect(x: origin.x - padX, y: origin.y - padY,
                           width: size.width + padX * 2, height: size.height + padY * 2)
+        case .step(let center, let pointer, _, let radius):
+            var box = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            if let pointer {
+                let ptrRect = CGRect(x: pointer.x, y: pointer.y, width: 0, height: 0)
+                box = box.union(ptrRect)
+            }
+            return box.insetBy(dx: -max(6, radius * 0.25), dy: -max(6, radius * 0.25))
         }
     }
 
@@ -159,6 +182,10 @@ struct ImageAnnotation: Identifiable, Equatable {
             kind = .freehand(points: pts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }, isHighlighter: hl)
         case .text(let origin, let text, let size):
             kind = .text(origin: CGPoint(x: origin.x + dx, y: origin.y + dy), text: text, fontSize: size)
+        case .step(let center, let pointer, let number, let radius):
+            let newCenter = CGPoint(x: center.x + dx, y: center.y + dy)
+            let newPointer = pointer.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            kind = .step(center: newCenter, pointer: newPointer, number: number, radius: radius)
         case .mosaic(let r, let block):
             kind = .mosaic(rect: r.offsetBy(dx: dx, dy: dy), blockSize: block)
         case .blur(let r, let radius):
@@ -238,6 +265,11 @@ enum ImageAnnotationRenderer {
     static func defaultFontSize(for imageSize: CGSize, scaleMultiplier: CGFloat = 1.0) -> CGFloat {
         let longest = max(imageSize.width, imageSize.height)
         return max(18, (longest / 42.0) * scaleMultiplier)
+    }
+
+    static func defaultStepRadius(for imageSize: CGSize, scaleMultiplier: CGFloat = 1.0) -> CGFloat {
+        let longest = max(imageSize.width, imageSize.height)
+        return max(13, (longest / 62.0) * scaleMultiplier)
     }
 
     /// 线程安全的 CoreText 文本尺寸测量（可在任意后台线程调用）。
@@ -337,6 +369,10 @@ enum ImageAnnotationRenderer {
             case .text(let origin, let text, let fontSize):
                 drawText(text, at: origin, fontSize: fontSize, cgColor: item.cgColor, isLight: item.isLightColor, in: ctx)
 
+            case .step(let center, let pointer, let number, let radius):
+                drawStepBadge(center: center, pointer: pointer, number: number, radius: radius,
+                              cgColor: item.cgColor, isLight: item.isLightColor, in: ctx)
+
             case .mosaic, .blur:
                 break
             }
@@ -428,6 +464,106 @@ enum ImageAnnotationRenderer {
         ctx.saveGState()
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         ctx.textPosition = CGPoint(x: origin.x, y: origin.y + ascent)
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
+    }
+
+    /// 线程安全的序号徽章绘制：支持纯圆徽章，以及拖拽拉出的尖角指向气泡。
+    private static func drawStepBadge(center: CGPoint,
+                                      pointer: CGPoint?,
+                                      number: Int,
+                                      radius: CGFloat,
+                                      cgColor: CGColor,
+                                      isLight: Bool,
+                                      in ctx: CGContext) {
+        let rimWidth = max(1.6, radius * 0.13)
+        let rimColor = isLight
+            ? CGColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 0.72)
+            : CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.94)
+
+        // 若有拖拽指向终点，先绘制从圆边缘延伸到目标点的尖角尾巴
+        if let pointer {
+            let dx = pointer.x - center.x
+            let dy = pointer.y - center.y
+            let dist = hypot(dx, dy)
+            if dist > radius * 1.15 {
+                let angle = atan2(dy, dx)
+                let spread: CGFloat = 0.34
+                let baseR = radius * 0.88
+                let leftPt = CGPoint(x: center.x + cos(angle - spread) * baseR,
+                                     y: center.y + sin(angle - spread) * baseR)
+                let rightPt = CGPoint(x: center.x + cos(angle + spread) * baseR,
+                                      y: center.y + sin(angle + spread) * baseR)
+
+                let tail = CGMutablePath()
+                tail.move(to: leftPt)
+                tail.addLine(to: pointer)
+                tail.addLine(to: rightPt)
+                tail.closeSubpath()
+
+                ctx.saveGState()
+                ctx.setLineJoin(.round)
+                ctx.setLineWidth(rimWidth * 1.6)
+                ctx.setStrokeColor(rimColor)
+                ctx.addPath(tail)
+                ctx.strokePath()
+                ctx.setFillColor(cgColor)
+                ctx.addPath(tail)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
+        }
+
+        // 圆形主体 + 细白/暗描边 + 用户空间柔和外光晕（缩放任意倍数都不受设备空间阴影失真影响）
+        let circleRect = CGRect(x: center.x - radius, y: center.y - radius,
+                                width: radius * 2, height: radius * 2)
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.22))
+        ctx.fillEllipse(in: circleRect.insetBy(dx: -rimWidth * 0.65, dy: -rimWidth * 0.65))
+        ctx.setFillColor(cgColor)
+        ctx.fillEllipse(in: circleRect)
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.setStrokeColor(rimColor)
+        ctx.setLineWidth(rimWidth)
+        ctx.strokeEllipse(in: circleRect.insetBy(dx: rimWidth * 0.5, dy: rimWidth * 0.5))
+        ctx.restoreGState()
+
+        // 居中数字（CoreText 线程安全）
+        let label = "\(number)"
+        let fontSize: CGFloat
+        if label.count >= 3 {
+            fontSize = radius * 0.78
+        } else if label.count == 2 {
+            fontSize = radius * 0.98
+        } else {
+            fontSize = radius * 1.18
+        }
+        let baseFont = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName("HelveticaNeue-Bold" as CFString, fontSize, nil)
+        let font = CTFontCreateCopyWithSymbolicTraits(baseFont, fontSize, nil, .boldTrait, .boldTrait) ?? baseFont
+        let textColor = isLight
+            ? CGColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+            : CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1.0)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: textColor,
+        ]
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, label as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attrStr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let capHeight = CTFontGetCapHeight(font)
+
+        ctx.saveGState()
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textPosition = CGPoint(
+            x: center.x - width * 0.5,
+            y: center.y + capHeight * 0.5
+        )
         CTLineDraw(line, ctx)
         ctx.restoreGState()
     }
@@ -538,20 +674,24 @@ enum ImageAnnotationRenderer {
             flattenAlphaToWhite: false
         ) else { return nil }
 
+        return encodePNGData(composed)
+    }
+
+    static func encodePNGData(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
             return nil
         }
-        CGImageDestinationAddImage(dest, composed, nil)
+        CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
     }
 
-    private static func composeCGImage(baseImage: CGImage,
-                                       annotations: [ImageAnnotation],
-                                       rotationQuarterTurns: Int,
-                                       maxDimension: Int?,
-                                       flattenAlphaToWhite: Bool) throws -> CGImage {
+    static func composeCGImage(baseImage: CGImage,
+                               annotations: [ImageAnnotation],
+                               rotationQuarterTurns: Int,
+                               maxDimension: Int?,
+                               flattenAlphaToWhite: Bool) throws -> CGImage {
         let origW = CGFloat(baseImage.width)
         let origH = CGFloat(baseImage.height)
         let scale: CGFloat
@@ -756,10 +896,10 @@ enum ImageAnnotationRenderer {
         CGRect(x: rect.minX, y: imageHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    private static func writeCGImage(_ image: CGImage,
-                                     format: ImageExportFormat,
-                                     quality: Double,
-                                     to destinationURL: URL) throws {
+    static func writeCGImage(_ image: CGImage,
+                             format: ImageExportFormat,
+                             quality: Double,
+                             to destinationURL: URL) throws {
         guard let dest = CGImageDestinationCreateWithURL(
             destinationURL as CFURL,
             format.utType.identifier as CFString,

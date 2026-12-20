@@ -244,6 +244,11 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         case .blur:
             let radius = max(10, max(imageSize.width, imageSize.height) / 120.0 * strokeScale)
             draft = ImageAnnotation(kind: .blur(rect: CGRect(origin: point, size: .zero), radius: radius), colorHex: activeColorHex, lineWidth: lineWidth)
+        case .step:
+            let radius = ImageAnnotationRenderer.defaultStepRadius(for: imageSize, scaleMultiplier: strokeScale)
+            let number = ImageAnnotation.nextStepNumber(in: annotations)
+            draft = ImageAnnotation(kind: .step(center: point, pointer: nil, number: number, radius: radius),
+                                    colorHex: activeColorHex, lineWidth: lineWidth)
         case .none, .text:
             break
         }
@@ -294,6 +299,12 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
             current.kind = .mosaic(rect: rect, blockSize: block)
         case .blur(_, let radius):
             current.kind = .blur(rect: rect, radius: radius)
+        case .step(let center, _, let number, let radius):
+            let dist = hypot(point.x - center.x, point.y - center.y)
+            current.kind = .step(center: center,
+                                 pointer: dist > radius * 1.15 ? point : nil,
+                                 number: number,
+                                 radius: radius)
         case .text:
             break
         }
@@ -337,6 +348,8 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
             return pts.count >= 2
         case .text(_, let text, _):
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .step:
+            return true
         }
     }
 

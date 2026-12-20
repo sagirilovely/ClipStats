@@ -40,18 +40,63 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 /// 设置界面的临时状态（避免使用 @State —— 它依赖仅 Xcode 分发的宏插件）
 final class SettingsViewModel: ObservableObject {
     @Published var tab: SettingsTab = .statusBar
-    @Published var recording = false
+    @Published var recordingSlot: HotKeySlot? = nil
+    @Published var hotKeyConflictMessage: String? = nil
     @Published var clipboardCount = 0
+    @Published var screenRecordingGranted = ScreenCaptureEngine.hasPermission()
 
     private var keyMonitor: Any?
+
+    deinit {
+        stopRecording()
+    }
 
     func refreshCount() {
         clipboardCount = ClipboardStore.shared.count()
     }
 
-    func startRecording(store: SettingsStore) {
+    func refreshScreenRecordingPermission() {
+        screenRecordingGranted = ScreenCaptureEngine.hasPermission()
+    }
+
+    func hotKey(for slot: HotKeySlot, in settings: AppSettings) -> HotKeyConfig? {
+        switch slot {
+        case .clipboardPanel: return settings.hotKey
+        case .screenshot: return settings.screenshotHotKey
+        case .pinClipboard: return settings.pinClipboardHotKey
+        }
+    }
+
+    /// 统一的快捷键写入入口：录制与「恢复默认」均走同一套冲突拦截
+    @discardableResult
+    func setHotKey(_ config: HotKeyConfig?, for slot: HotKeySlot, in store: SettingsStore) -> Bool {
+        if let config {
+            for other in HotKeySlot.allCases where other != slot {
+                if let existing = hotKey(for: other, in: store.settings),
+                   existing.keyCode == config.keyCode,
+                   existing.modifiers == config.modifiers {
+                    hotKeyConflictMessage = "「\(config.display)」已被「\(other.title)」占用，请换一个组合键。"
+                    return false
+                }
+            }
+        }
+        hotKeyConflictMessage = nil
+        store.set {
+            switch slot {
+            case .clipboardPanel: $0.hotKey = config
+            case .screenshot: $0.screenshotHotKey = config
+            case .pinClipboard: $0.pinClipboardHotKey = config
+            }
+        }
+        return true
+    }
+
+    func startRecording(slot: HotKeySlot, store: SettingsStore) {
         stopRecording()
-        recording = true
+        hotKeyConflictMessage = nil
+        recordingSlot = slot
+        // 录制期间暂停 Carbon 全局热键，避免按到当前已绑定的热键直接触发截图/面板
+        GlobalHotKeyManager.shared.suspend()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == 53 { // Esc
@@ -65,17 +110,21 @@ final class SettingsViewModel: ObservableObject {
                 modifiers: KeyCodeText.carbonModifiers(flags),
                 display: KeyCodeText.display(keyCode: event.keyCode, modifiers: flags)
             )
-            store.set { $0.hotKey = config }
+            _ = self.setHotKey(config, for: slot, in: store)
             self.stopRecording()
             return nil
         }
     }
 
     func stopRecording() {
-        recording = false
+        let wasRecording = recordingSlot != nil || keyMonitor != nil
+        recordingSlot = nil
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+        if wasRecording {
+            GlobalHotKeyManager.shared.resume()
         }
     }
 }
