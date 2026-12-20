@@ -67,6 +67,11 @@ final class FinderBridge {
             guard !paths.isEmpty else { return }
             ArchiveCoordinator.shared.handleCompress(paths: paths)
 
+        case "openimage":
+            let paths = items.filter { $0.name == "path" }.compactMap(\.value)
+            guard !paths.isEmpty else { return }
+            ImageViewerCoordinator.shared.open(paths: paths)
+
         default:
             break
         }

@@ -276,6 +276,10 @@ struct AppSettings: Codable {
     var musicSegmentOnlyWhilePlaying: Bool = false
     var musicPanelHeight: Double = 520
 
+    // 图片查看器
+    /// 是否启用单窗口复用模式（默认 false：每张图片独立开窗，方便多图对比）
+    var imageViewerSingleWindow: Bool = false
+
     // 系统
     var launchAtLogin: Bool = false
     var hotKey: HotKeyConfig? = .optionCommandV
@@ -310,6 +314,7 @@ struct AppSettings: Codable {
         musicVolume = (try? c.decodeIfPresent(Double.self, forKey: .musicVolume)) ?? d.musicVolume
         musicSegmentOnlyWhilePlaying = (try? c.decodeIfPresent(Bool.self, forKey: .musicSegmentOnlyWhilePlaying)) ?? d.musicSegmentOnlyWhilePlaying
         musicPanelHeight = (try? c.decodeIfPresent(Double.self, forKey: .musicPanelHeight)) ?? d.musicPanelHeight
+        imageViewerSingleWindow = (try? c.decodeIfPresent(Bool.self, forKey: .imageViewerSingleWindow)) ?? d.imageViewerSingleWindow
         hotKey = (try? c.decodeIfPresent(HotKeyConfig.self, forKey: .hotKey)) ?? d.hotKey
         normalize()
     }

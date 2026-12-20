@@ -812,7 +812,7 @@ struct SettingsView: View {
                             }
                         }
 
-                        Text("启用后，在访达右键菜单里会出现「ClipStats」：在终端或编辑器中打开、新建文件。")
+                        Text("启用后，在访达右键菜单里会出现「ClipStats」：在终端或编辑器中打开、查看图片、压缩/解压与新建文件。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
 
@@ -835,6 +835,36 @@ struct SettingsView: View {
 
                             Button("重新加载访达") { finderManager.reloadFinder() }
                                 .disabled(finderManager.isWorking)
+                        }
+                    }
+                }
+
+                GlassCard(title: "高性能图片查看器", icon: "photo.on.rectangle.angled", tint: .purple) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("采用两阶段解码与 CATiledLayer 分块瓦片渲染，流畅打开 40MB+ 超高清大图，支持无损缩放、动图/SVG/RAW 查看与矢量标注。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+
+                        Toggle("单窗口模式（打开新图片时复用现有看图窗口）", isOn: binding(\.imageViewerSingleWindow))
+                            .font(.system(size: 12.5))
+
+                        Text("关闭时默认每次打开独立新窗口，方便多图并排对比；有看图窗口打开时会临时显示 Dock 图标支持 ⌘Tab 切换。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                ImageViewerCoordinator.shared.setAsDefaultImageViewer { ok, total in
+                                    if ok > 0 {
+                                        FinderHUDController.shared.showSuccess("已设为 \(ok)/\(total) 种常见图片格式的默认查看器")
+                                    } else {
+                                        FinderHUDController.shared.showFailure("未能设为默认看图应用，请在访达「显示简介 → 打开方式」中手动设置")
+                                    }
+                                }
+                            } label: {
+                                Text("设为常见格式默认看图应用").font(.system(size: 11.5, weight: .medium))
+                            }
+                            .buttonStyle(LiquidGlassButtonStyle())
                         }
                     }
                 }

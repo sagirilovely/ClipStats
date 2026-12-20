@@ -15,6 +15,7 @@ final class ClipStatsFinder: FIFinderSync {
         case browseArchive = 5
         case extractArchive = 6
         case compressArchive = 7
+        case viewImage = 8
         /// 编辑器项用 100 + 序号，因为 tag 只能存 Int
         static let editorBase = 100
     }
@@ -59,6 +60,12 @@ final class ClipStatsFinder: FIFinderSync {
                 let tag = Command.editorBase + index
                 submenu.addItem(makeItem("由 \(editor.name) 打开", tag: tag))
             }
+        }
+
+        let images = imageURLs(selected: selected)
+        if !images.isEmpty {
+            submenu.addItem(.separator())
+            submenu.addItem(makeItem(images.count > 1 ? "查看图片（\(images.count) 张）" : "查看图片", tag: Command.viewImage.rawValue))
         }
 
         let archive = archiveURL(selected: selected, targeted: targeted)
@@ -111,6 +118,14 @@ final class ClipStatsFinder: FIFinderSync {
             return
         }
 
+        if sender.tag == Command.viewImage.rawValue {
+            let images = imageURLs(selected: selected)
+            guard !images.isEmpty else { return }
+            let queryItems = images.map { URLQueryItem(name: "path", value: $0.path) }
+            send(host: "openimage", queryItems: queryItems)
+            return
+        }
+
         if sender.tag == Command.compressArchive.rawValue {
             guard !selected.isEmpty else { return }
             let queryItems = selected.map { URLQueryItem(name: "path", value: $0.path) }
@@ -143,13 +158,17 @@ final class ClipStatsFinder: FIFinderSync {
             guard let directory = context.directory, context.allowCreate else { return }
             send(host: "panel", items: ["dir": directory.path])
 
-        case .browseArchive, .extractArchive, .compressArchive:
+        case .browseArchive, .extractArchive, .compressArchive, .viewImage:
             // 上面已经按 tag 提前处理，这里只是让 switch 完整。
             break
         }
     }
 
     // MARK: - 上下文
+
+    private func imageURLs(selected: [URL]) -> [URL] {
+        selected.filter { !isDirectory($0) && ImageFormats.isSupported($0) }
+    }
 
     /// 单选一个压缩包、或选中同一组分卷的多个文件时提供解压入口。
     private func archiveURL(selected: [URL], targeted: URL?) -> URL? {

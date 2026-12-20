@@ -67,7 +67,8 @@ Mac power users and developers often struggle with two notorious menu bar issues
 | **Vertical Dual-Row Net Speed** | **✅ Supported (50% Space Saved)** | ✅ Supported | — | ✅ Supported | — |
 | **Local Music Playback (by folder)** | **✅ Native decoding + folder browsing + up-next queue + LRC lyrics** | — | — | — | — |
 | **Built-in EN ↔ ZH Translator** | **✅ On-device system translation (macOS 15+)** | — | — | — | — |
-| **Finder Archive Extraction (ZIP/7z/RAR)** | **✅ Encrypted / multi-volume / selective extract** | — | — | — | — |
+| **Finder Archive Compress & Extract** | **✅ Encrypted / split-volume compress & extract (ZIP/7z/RAR)** | — | — | — | — |
+| **High-Performance Image Viewer (40MB+)** | **✅ Two-stage tiled rendering + GIF/SVG/RAW + vector annotations** | — | — | — | — |
 | **Xcode-Free CLI Build** | **✅ Instant (Makefile + swiftc)** | ⚠️ Requires Xcode | ⚠️ Requires Xcode | ❌ Proprietary | ❌ Proprietary |
 | **Open Source & Free** | **✅ MIT source (bundled 7-Zip is LGPL), zero telemetry** | ✅ MIT License | ✅ MIT License | ❌ Paid Subscription | ❌ Paid Subscription |
 
@@ -138,13 +139,20 @@ Mac power users and developers often struggle with two notorious menu bar issues
 - **Optional menu bar entry**: A new `music.note` segment opens the player; "show only while playing" keeps it out of the menu bar when idle. While playing, the note gently bobs up and down; pausing or hiding the segment stops it immediately.
 - **Fully local**: Reads only the folders you choose plus same-name `.lrc` files — no uploads, no network, no online lyric lookup. The only network request is still the update check.
 
-### 8. 🗜 Finder Archive Extraction
-- **Right-click and go**: Right-click any archive in Finder and ClipStats adds **Browse & Extract…** and **Extract to…**. The first opens an archive browser with search and multi-select for extracting only what you need; the second asks for a destination folder and extracts everything.
-- **Broad format coverage**: ZIP/ZIPX, 7z, RAR/RAR5, TAR, GZ/BZ2/XZ/ZSTD, CAB, ISO, DMG, WIM and 30+ formats, powered by the bundled official 7-Zip 26.06 engine — no external tools required.
-- **Encrypted and multi-volume**: ZIP (ZipCrypto/AES-256), 7z (AES-256, including encrypted file names) and RAR (data and header encryption). Passwords go to the engine over stdin — never in argv, never on disk, never in logs — and can be retried. RAR `.part01.rar`, 7z `.001` and ZIP `.z01` sets are resolved to the first volume automatically.
-- **Legacy filename fallback**: 7-Zip on macOS mangles GBK-encoded names in old ZIP/RAR archives; ClipStats detects this and falls back to the system `bsdtar` with `hdrcharset=GB18030` so old Chinese archives still extract correctly.
-- **Safe and tidy**: Extraction goes to a same-volume temporary directory and only moves into place on success — wrong passwords, cancellation, or a full disk never leave 0-byte litter. `__MACOSX` / `._*` are skipped, `../` and absolute paths are rejected, and the archive's quarantine flag is propagated so extracted apps still go through Gatekeeper.
-- **Always ask, never silent**: You pick the destination every time; name conflicts offer overwrite / auto-rename / skip / cancel.
+### 8. 🗜 Finder Archive Compression & Extraction
+- **Right-click and go**: Right-click any archive in Finder for **Browse & Extract…** and **Extract to…**; select one or more files/folders and click **Compress…** to configure and pack them.
+- **Broad format coverage**: Extracts 30+ formats (ZIP/ZIPX, 7z, RAR/RAR5, TAR, GZ/BZ2/XZ/ZSTD, CAB, ISO, DMG, WIM, etc.) and compresses into **ZIP, 7z, or tar.gz** across 4 levels (Store / Fast / Normal / Maximum) using the bundled official 7-Zip 26.06 engine.
+- **Encryption & split volumes both ways**: Supports AES-256 encryption (with optional 7z filename encryption `-mhe=on`) and split-volume creation (`10 MB`–`1 GB` or custom `MB`/`GB`), seamlessly compatible with multi-volume extraction. Passwords travel over stdin only — never in argv, disk, or logs.
+- **Legacy filename fallback**: Automatically detects GBK-encoded names in older ZIP/RAR archives and falls back to system `bsdtar` (`hdrcharset=GB18030`).
+- **Safe, tidy & backgroundable**: Runs inside a same-volume hidden temp directory before atomically moving outputs into place; the floating Liquid Glass progress window is draggable and can be closed to continue in the background. Skips `__MACOSX`/`.DS_Store`/`._*`, blocks path traversal/symlink escapes, and propagates `com.apple.quarantine`.
+- **Always ask, never silent**: Destination and name-conflict policies (overwrite / auto-rename / skip / cancel) are always explicit.
+
+### 9. 🖼 High-Performance Image Viewer
+- **Built for 40MB+ ultra-high-res images**: Uses **two-stage decoding + `CATiledLayer` (512×512 tiles)** to bypass macOS Metal's `16,384 px` single-texture limit. Opens screen-sized previews in ~100ms and streams 8-bit Display P3 tiles on zoom without stalling or crashing like macOS Preview.
+- **Broad format coverage, zero external deps**: Powered by ImageIO / CoreImage / WebKit — supports JPEG, PNG, HEIC, WebP, AVIF, 16-bit & multi-page TIFF, BMP, PSD, OpenEXR, **animated GIF / WebP / APNG** (streaming ring-buffer playback), **SVG** (sandboxed JS-disabled `WKWebView`), and **camera RAW** (instant embedded preview + one-click full `CIRAWFilter` decode).
+- **Smooth zoom & folder browsing**: Native trackpad pinch-to-zoom, `⌘` + scroll focus zoom, double-click 1:1 / fit toggle, 90° rotation, and `←` / `→` neighbor navigation with background prefetching.
+- **Non-destructive annotations & anti-OOM export**: Arrow, rectangle, ellipse, freehand, highlighter, text, mosaic, and Gaussian blur with unlimited `⌘Z` / `⌘⇧Z` undo/redo. `⌘S` **defaults to Save As Copy** (format & Original/8K/4K cap, using Core Image GPU tiled export for huge images), plus confirmation-gated Overwrite Original and `⌘C` copy.
+- **Drop-in Preview replacement**: Registers `CFBundleDocumentTypes` in `Info.plist`, with one-click default viewer setup and single/multi-window toggle (multi-window by default) in **Settings › Integration**. Temporarily shows a Dock icon (`⌘Tab` support) while viewer windows are open and returns to pure menu-bar mode once all are closed.
 
 ---
 

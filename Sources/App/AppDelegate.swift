@@ -28,10 +28,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FinderBridge.shared.install()
     }
 
-    /// 兜底：某些路径下系统会把 URL 作为「打开」事件交过来
+    /// 接收系统文件打开（访达双击/打开方式）以及 clipstats:// URL 事件
     func application(_ application: NSApplication, open urls: [URL]) {
+        var fileURLs: [URL] = []
         for url in urls {
-            FinderBridge.shared.handle(url)
+            if url.isFileURL {
+                fileURLs.append(url)
+            } else {
+                FinderBridge.shared.handle(url)
+            }
+        }
+        if !fileURLs.isEmpty {
+            ImageViewerCoordinator.shared.open(urls: fileURLs)
         }
     }
 
@@ -240,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         apply(store.settings)
         statusBar.updateClipboardCount(ClipboardStore.shared.count())
         ArchiveCoordinator.shared.markReady()
+        ImageViewerCoordinator.shared.markReady()
 
         NSLog("ClipStats started (pid \(ProcessInfo.processInfo.processIdentifier))")
 
@@ -681,6 +690,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSLog("%@", "DIAG hottest: \(hottest)")
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        ImageViewerCoordinator.shared.confirmCloseAll() ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         engine.stop()
         monitor.stop()
@@ -688,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         musicPlayer.stop()
         MusicLibrary.shared.saveNow()
         ArchiveCoordinator.shared.cancelAll()
+        ImageViewerCoordinator.shared.closeAll()
         appsController?.hide()
         appsController?.model.cancelPendingVerifications()
         GlobalHotKeyManager.shared.unregister()
@@ -760,6 +774,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             musicController.applyAppearance(settings.interfaceAppearance)
             updatePanelController.applyAppearance(settings.interfaceAppearance)
             ArchiveCoordinator.shared.applyAppearance(settings.interfaceAppearance)
+            ImageViewerCoordinator.shared.applyAppearance(settings.interfaceAppearance)
             settingsWindow?.applyAppearance(settings.interfaceAppearance)
         }
 

@@ -5,7 +5,7 @@ BUNDLE    := $(BUILD_DIR)/$(APP_NAME).app
 BIN       := $(BUILD_DIR)/$(APP_NAME)
 APPEX_NAME := ClipStatsFinder
 APPEX_BIN := $(BUILD_DIR)/appex/$(APPEX_NAME)
-APPEX_SRC := $(wildcard Sources/FinderExt/*.swift) Sources/Support/FinderEditors.swift Sources/Archive/ArchiveFormats.swift
+APPEX_SRC := $(wildcard Sources/FinderExt/*.swift) Sources/Support/FinderEditors.swift Sources/Archive/ArchiveFormats.swift Sources/ImageViewer/ImageFormats.swift
 APPEX_DIR := $(BUNDLE)/Contents/PlugIns/$(APPEX_NAME).appex
 SEVENZIP  := $(BUILD_DIR)/tools/7zz
 SEVENZIP_LICENSE := $(BUILD_DIR)/tools/7zip-license.txt
@@ -55,6 +55,7 @@ install: bundle
 	@pkill -f '$(APP_NAME).app/Contents/MacOS' 2>/dev/null || true
 	@rm -rf /Applications/$(APP_NAME).app
 	@cp -R $(BUNDLE) /Applications/
+	@/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/$(APP_NAME).app 2>/dev/null || true
 	@pluginkit -a /Applications/$(APP_NAME).app/Contents/PlugIns/$(APPEX_NAME).appex 2>/dev/null || true
 	@open /Applications/$(APP_NAME).app
 	@echo "installed to /Applications/$(APP_NAME).app"
