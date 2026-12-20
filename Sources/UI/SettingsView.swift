@@ -902,6 +902,17 @@ struct SettingsView: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
 
+                        Divider().opacity(0.25)
+
+                        Toggle("纯鼠标滚轮直接缩放图片（以光标位置为中心）", isOn: binding(\.imageViewerScrollWheelZoom))
+                            .font(.system(size: 12.5))
+
+                        Text(store.settings.imageViewerScrollWheelZoom
+                             ? "已开启：滚轮 / 触控板双指上下滑动直接缩放，⌘ + 滚轮上下滚动，⇧ + 滚轮左右滚动（触控板双指捏合始终可用）。"
+                             : "已关闭：直接滚轮平移浏览图片，⌘ + 滚轮以光标位置为中心缩放（触控板双指捏合始终可用）。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+
                         HStack(spacing: 8) {
                             Button {
                                 ImageViewerCoordinator.shared.setAsDefaultImageViewer { ok, total in

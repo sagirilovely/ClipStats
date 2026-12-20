@@ -19,14 +19,14 @@ private final class CenteringClipView: NSClipView {
     }
 }
 
-// MARK: - 支持 ⌘+滚轮 焦点缩放的 NSScrollView 子类
+// MARK: - 支持可配置滚轮缩放/轴向滚动的 NSScrollView 子类
 
 private final class ImageScrollView: NSScrollView {
-    var onCommandScrollZoom: ((NSEvent) -> Void)?
+    /// 返回 true 表示事件已消费；返回 false 交由 NSScrollView 原生滚轮滚动。
+    var onScrollWheel: ((NSEvent) -> Bool)?
 
     override func scrollWheel(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) {
-            onCommandScrollZoom?(event)
+        if onScrollWheel?(event) == true {
             return
         }
         super.scrollWheel(with: event)
@@ -217,10 +217,13 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // 正在内联编辑文字或序号时锁定画布，避免误触滚轮导致输入框与目标位置脱节
+        guard activeTextField == nil else { return }
         forwardScrollWheel?(event)
     }
 
     override func magnify(with event: NSEvent) {
+        guard activeTextField == nil else { return }
         forwardMagnify?(event)
     }
 
@@ -620,8 +623,80 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
 
 // MARK: - 安全隔离的 SVG 渲染视图（严格 CSP 拦截一切外网子资源 + 支持 .svgz 解压）
 
+private final class ZoomableSVGWebView: WKWebView {
+    override func scrollWheel(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // 忽略含 ⌥ / ⌃ 的组合滚轮，避免误触缩放
+        if mods.contains(.option) || mods.contains(.control) {
+            super.scrollWheel(with: event)
+            return
+        }
+
+        let scrollWheelZoom = SettingsStore.shared.settings.imageViewerScrollWheelZoom
+        if scrollWheelZoom {
+            if mods.contains(.shift) {
+                super.scrollWheel(with: Self.axisLockedEvent(from: event, horizontal: true))
+                return
+            }
+            if mods.contains(.command) {
+                super.scrollWheel(with: Self.axisLockedEvent(from: event, horizontal: false))
+                return
+            }
+            // 独立横向拇指滚轮直接放行横向平移
+            if !event.hasPreciseScrollingDeltas,
+               abs(event.scrollingDeltaX) > 0.01,
+               abs(event.scrollingDeltaY) <= 0.01 {
+                super.scrollWheel(with: event)
+                return
+            }
+            zoomWithScroll(event)
+            return
+        } else if mods == .command {
+            zoomWithScroll(event)
+            return
+        }
+
+        super.scrollWheel(with: event)
+    }
+
+    private func zoomWithScroll(_ event: NSEvent) {
+        if !event.momentumPhase.isEmpty { return }
+        let delta = event.scrollingDeltaY
+        guard abs(delta) > 0.01 else { return }
+        let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.010 : 0.12
+        let scaled = min(max(delta * sensitivity, -0.5), 0.5)
+        let next = min(max(magnification * exp(scaled), 0.2), 16.0)
+        guard abs(next - magnification) > 1e-6 else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        setMagnification(next, centeredAt: point)
+    }
+
+    /// 克隆滚动事件，清除 ⌘/⇧ 修饰位并按需将纵轴映射到横轴，使 SVG 在触控板和普通鼠标上与光栅画布表现一致。
+    private static func axisLockedEvent(from event: NSEvent, horizontal: Bool) -> NSEvent {
+        guard let copy = event.cgEvent?.copy() else { return event }
+        copy.flags.remove([.maskCommand, .maskShift])
+
+        if horizontal {
+            if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+                copy.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: copy.getIntegerValueField(.scrollWheelEventDeltaAxis1))
+                copy.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: copy.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
+                copy.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: copy.getDoubleValueField(.scrollWheelEventPointDeltaAxis1))
+            }
+            copy.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: 0)
+            copy.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0)
+            copy.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: 0)
+        } else {
+            copy.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
+            copy.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 0)
+            copy.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: 0)
+        }
+
+        return NSEvent(cgEvent: copy) ?? event
+    }
+}
+
 private final class SafeSVGView: NSView, WKNavigationDelegate {
-    private var webView: WKWebView?
+    private var webView: ZoomableSVGWebView?
     private var zoomObserver: NSKeyValueObservation?
     var onZoomChange: ((CGFloat) -> Void)?
 
@@ -673,12 +748,12 @@ private final class SafeSVGView: NSView, WKNavigationDelegate {
         webView?.magnification = min(max(factor, 0.2), 16.0)
     }
 
-    private func ensureWebView() -> WKWebView {
+    private func ensureWebView() -> ZoomableSVGWebView {
         if let webView { return webView }
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: bounds, configuration: config)
+        let web = ZoomableSVGWebView(frame: bounds, configuration: config)
         web.autoresizingMask = [.width, .height]
         web.allowsMagnification = true
         web.navigationDelegate = self
@@ -847,6 +922,7 @@ final class ImageCanvasView: NSView {
     private var needsInitialFit = false
     private var boundsObserver: NSObjectProtocol?
     private var svgZoom: CGFloat = 1.0
+    private var lastScrollerFlashTime: CFAbsoluteTime = 0
 
     var onZoomChange: ((CGFloat) -> Void)?
     var onNeedFullResolution: (() -> Void)?
@@ -878,8 +954,8 @@ final class ImageCanvasView: NSView {
         scrollView.maxMagnification = 32.0
         scrollView.frame = bounds
         scrollView.autoresizingMask = [.width, .height]
-        scrollView.onCommandScrollZoom = { [weak self] event in
-            self?.handleCommandScrollZoom(event)
+        scrollView.onScrollWheel = { [weak self] event in
+            self?.handleScrollWheel(event) ?? false
         }
         addSubview(scrollView)
 
@@ -1119,16 +1195,104 @@ final class ImageCanvasView: NSView {
         handleZoomChanged()
     }
 
-    private func handleCommandScrollZoom(_ event: NSEvent) {
+    private enum ScrollAxis {
+        case vertical
+        case horizontal
+    }
+
+    private func handleScrollWheel(_ event: NSEvent) -> Bool {
+        guard !isSVGMode else { return false }
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // 含 ⌥ / ⌃ 修饰键时不拦截缩放，交给系统默认行为
+        if mods.contains(.option) || mods.contains(.control) {
+            return false
+        }
+        if SettingsStore.shared.settings.imageViewerScrollWheelZoom {
+            // 纯滚轮缩放模式：⇧+滚轮左右滚动、⌘+滚轮上下滚动、无修饰滚轮以光标位置为中心缩放
+            if mods.contains(.shift) {
+                handleAxisScroll(event, axis: .horizontal)
+                return true
+            }
+            if mods.contains(.command) {
+                handleAxisScroll(event, axis: .vertical)
+                return true
+            }
+            // 独立横向滚轮（如拇指滚轮/倾斜滚轮）保持自然横向平移
+            if !event.hasPreciseScrollingDeltas,
+               abs(event.scrollingDeltaX) > 0.01,
+               abs(event.scrollingDeltaY) <= 0.01 {
+                handleAxisScroll(event, axis: .horizontal)
+                return true
+            }
+            handleScrollZoom(event)
+            return true
+        } else {
+            // 传统模式：⌘+滚轮以光标位置为中心缩放，其余交给系统原生滚动
+            if mods == .command {
+                handleScrollZoom(event)
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleScrollZoom(_ event: NSEvent) {
         guard !isSVGMode else { return }
+        // 忽略触控板抬手后的惯性阶段，防止缩放刹不住车
+        if !event.momentumPhase.isEmpty { return }
         let delta = event.scrollingDeltaY
         guard abs(delta) > 0.01 else { return }
         let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.010 : 0.12
-        let factor = exp(delta * sensitivity)
+        let scaled = min(max(delta * sensitivity, -0.5), 0.5)
+        let factor = exp(scaled)
         let next = min(max(scrollView.magnification * factor, scrollView.minMagnification), scrollView.maxMagnification)
+        guard abs(next - scrollView.magnification) > 1e-6 else { return }
         let pointInDoc = documentView.convert(event.locationInWindow, from: nil)
         scrollView.setMagnification(next, centeredAt: pointInDoc)
         handleZoomChanged()
+    }
+
+    private func handleAxisScroll(_ event: NSEvent, axis: ScrollAxis) {
+        guard !isSVGMode else { return }
+        let rawDelta: CGFloat
+        switch axis {
+        case .vertical:
+            rawDelta = event.scrollingDeltaY
+        case .horizontal:
+            // macOS 对有级鼠标滚轮按住 Shift 时会自动将 Y 转到 X；触控板或部分鼠标驱动仍保留在 Y，两者统一兼容
+            rawDelta = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY)
+                ? event.scrollingDeltaX
+                : event.scrollingDeltaY
+        }
+        guard abs(rawDelta) > 0.001 else { return }
+
+        let pointsDelta = event.hasPreciseScrollingDeltas ? rawDelta : (rawDelta * 32.0)
+        let mag = max(0.002, scrollView.magnification)
+        let docDelta = pointsDelta / mag
+
+        let current = scrollView.contentView.bounds.origin
+        var origin = current
+        switch axis {
+        case .vertical:
+            origin.y -= docDelta
+        case .horizontal:
+            origin.x -= docDelta
+        }
+
+        let constrained = scrollView.contentView.constrainBoundsRect(
+            NSRect(origin: origin, size: scrollView.contentView.bounds.size)
+        )
+        guard abs(constrained.origin.x - current.x) > 0.01 || abs(constrained.origin.y - current.y) > 0.01 else {
+            return
+        }
+        scrollView.contentView.scroll(to: constrained.origin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastScrollerFlashTime > 0.25 {
+            lastScrollerFlashTime = now
+            scrollView.flashScrollers()
+        }
+        annotationOverlay.needsDisplay = true
     }
 
     private func toggleFitOrActualSize(atViewport viewPt: CGPoint) {

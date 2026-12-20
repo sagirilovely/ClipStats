@@ -291,6 +291,8 @@ struct AppSettings: Codable {
     // 图片查看器
     /// 是否启用单窗口复用模式（默认 false：每张图片独立开窗，方便多图对比）
     var imageViewerSingleWindow: Bool = false
+    /// 是否开启纯鼠标滚轮直接缩放（默认 true：纯滚轮以光标为中心缩放，⌘+滚轮上下滚动，⇧+滚轮左右滚动；关闭时恢复滚轮滚动、⌘+滚轮缩放）
+    var imageViewerScrollWheelZoom: Bool = true
 
     // 截图与贴图
     /// 区域截图全局快捷键（默认 ⌥A）
@@ -330,7 +332,7 @@ struct AppSettings: Codable {
         case clipboardEnabled, clipboardPaused, clipboardMaxItems, skipSensitive, maxImageBytes, previewFileContents, clipboardPanelHeight
         case autoCheckUpdates
         case musicFolders, musicVolume, musicSegmentOnlyWhilePlaying, musicPanelHeight
-        case imageViewerSingleWindow
+        case imageViewerSingleWindow, imageViewerScrollWheelZoom
         case screenshotHotKey, pinClipboardHotKey, screenshotSaveDirectory, screenshotDetectWindows, screenshotShowMagnifier, screenshotPinFollowSpaces
         case launchAtLogin, hotKey
     }
@@ -366,6 +368,7 @@ struct AppSettings: Codable {
         musicSegmentOnlyWhilePlaying = (try? c.decodeIfPresent(Bool.self, forKey: .musicSegmentOnlyWhilePlaying)) ?? d.musicSegmentOnlyWhilePlaying
         musicPanelHeight = (try? c.decodeIfPresent(Double.self, forKey: .musicPanelHeight)) ?? d.musicPanelHeight
         imageViewerSingleWindow = (try? c.decodeIfPresent(Bool.self, forKey: .imageViewerSingleWindow)) ?? d.imageViewerSingleWindow
+        imageViewerScrollWheelZoom = (try? c.decodeIfPresent(Bool.self, forKey: .imageViewerScrollWheelZoom)) ?? d.imageViewerScrollWheelZoom
         screenshotSaveDirectory = (try? c.decodeIfPresent(String.self, forKey: .screenshotSaveDirectory)) ?? d.screenshotSaveDirectory
         screenshotDetectWindows = (try? c.decodeIfPresent(Bool.self, forKey: .screenshotDetectWindows)) ?? d.screenshotDetectWindows
         screenshotShowMagnifier = (try? c.decodeIfPresent(Bool.self, forKey: .screenshotShowMagnifier)) ?? d.screenshotShowMagnifier
@@ -417,6 +420,7 @@ struct AppSettings: Codable {
         try c.encode(musicSegmentOnlyWhilePlaying, forKey: .musicSegmentOnlyWhilePlaying)
         try c.encode(musicPanelHeight, forKey: .musicPanelHeight)
         try c.encode(imageViewerSingleWindow, forKey: .imageViewerSingleWindow)
+        try c.encode(imageViewerScrollWheelZoom, forKey: .imageViewerScrollWheelZoom)
         try c.encode(screenshotHotKey, forKey: .screenshotHotKey)
         try c.encode(pinClipboardHotKey, forKey: .pinClipboardHotKey)
         try c.encode(screenshotSaveDirectory, forKey: .screenshotSaveDirectory)
