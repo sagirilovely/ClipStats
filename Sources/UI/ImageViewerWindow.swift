@@ -29,7 +29,15 @@ final class ImageViewerModel: ObservableObject {
     @Published var strokeScaleIndex: Int = 1 // 0: 细(0.65), 1: 中(1.0), 2: 粗(1.6)
     @Published var annotations: [ImageAnnotation] = []
     @Published var selectedAnnotationID: UUID?
+    @Published var nextStepNumber: Int = 1
     @Published var isExporting: Bool = false
+
+    var selectedStepNumber: Int? {
+        guard let sel = selectedAnnotationID,
+              let item = annotations.first(where: { $0.id == sel }),
+              case .step(_, _, let num, _) = item.kind else { return nil }
+        return num
+    }
 
     private var undoStack: [[ImageAnnotation]] = []
     private var redoStack: [[ImageAnnotation]] = []
@@ -65,6 +73,7 @@ final class ImageViewerModel: ObservableObject {
     var onToolChange: ((ImageAnnotationTool) -> Void)?
     var onColorChange: ((UInt32) -> Void)?
     var onStrokeScaleChange: ((CGFloat) -> Void)?
+    var onStepNumberAdjusted: ((Int) -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
     var onDeleteSelected: (() -> Void)?
@@ -82,6 +91,7 @@ final class ImageViewerModel: ObservableObject {
         rotationQuarterTurns = 0
         annotations = []
         selectedAnnotationID = nil
+        nextStepNumber = 1
         undoStack.removeAll()
         redoStack.removeAll()
         activeTool = .none
@@ -372,6 +382,43 @@ struct ImageViewerRootView: View {
                 }
             }
 
+            if model.activeTool == .step || model.selectedStepNumber != nil {
+                Divider().frame(height: 16)
+                let currentVal = model.selectedStepNumber ?? model.nextStepNumber
+                HStack(spacing: 4) {
+                    Text(model.selectedStepNumber != nil ? "当前序号" : "下一序号")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Button {
+                        model.onStepNumberAdjusted?(max(0, currentVal - 1))
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(width: 17, height: 17)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentVal <= 0)
+
+                    Text("\(currentVal)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .frame(minWidth: 20)
+
+                    Button {
+                        model.onStepNumberAdjusted?(min(999, currentVal + 1))
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(width: 17, height: 17)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentVal >= 999)
+                }
+            }
+
             Divider().frame(height: 16)
 
             HStack(spacing: 4) {
@@ -616,11 +663,19 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
             self?.handleKeyEvent(event) ?? false
         }
 
-        if let prev = previousFrame, let screen = NSScreen.main?.visibleFrame {
+        let mouse = NSEvent.mouseLocation
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        if let prev = previousFrame, let screen = activeScreen?.visibleFrame {
             var origin = NSPoint(x: prev.origin.x + 26, y: prev.origin.y - 26)
             if origin.x + initialSize.width > screen.maxX - 16 || origin.y < screen.minY + 16 {
                 origin = NSPoint(x: screen.midX - initialSize.width / 2, y: screen.midY - initialSize.height / 2)
             }
+            win.setFrameOrigin(origin)
+        } else if let screen = activeScreen?.visibleFrame {
+            let origin = NSPoint(
+                x: (screen.midX - initialSize.width / 2).rounded(),
+                y: (screen.midY - initialSize.height / 2).rounded()
+            )
             win.setFrameOrigin(origin)
         } else {
             win.center()
@@ -648,6 +703,7 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
         canvas.setAnnotationTool(.none)
         canvas.setAnnotations([])
         canvas.setSelectedAnnotation(nil)
+        canvas.setNextStepNumber(1)
         window?.title = url.lastPathComponent
 
         animationPlayer?.stop()
@@ -829,7 +885,15 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
             self?.model.commitAnnotations(items)
         }
         canvas.onSelectionChange = { [weak self] id in
-            self?.model.selectedAnnotationID = id
+            guard let self else { return }
+            self.model.selectedAnnotationID = id
+            if let id, let item = self.model.annotations.first(where: { $0.id == id }) {
+                self.model.activeColorHex = item.colorHex
+                self.canvas.setAnnotationColor(item.colorHex)
+            }
+        }
+        canvas.onNextStepNumberChange = { [weak self] num in
+            self?.model.nextStepNumber = num
         }
 
         model.onNavigate = { [weak self] delta in self?.navigate(delta: delta) }
@@ -864,6 +928,7 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
         model.onZoomActual = { [weak self] in self?.canvas.zoomToActualSize() }
         model.onRotate = { [weak self] in
             guard let self else { return }
+            self.canvas.commitActiveTextIfNeeded()
             self.model.rotationQuarterTurns = (self.model.rotationQuarterTurns + 1) % 4
             self.canvas.setRotation(quarterTurns: self.model.rotationQuarterTurns)
         }
@@ -871,27 +936,86 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
             self?.canvas.setAnnotationTool(tool)
         }
         model.onColorChange = { [weak self] hex in
-            self?.canvas.setAnnotationColor(hex)
+            guard let self else { return }
+            self.canvas.setAnnotationColor(hex)
+            if let sel = self.model.selectedAnnotationID,
+               let idx = self.model.annotations.firstIndex(where: { $0.id == sel }),
+               self.model.annotations[idx].supportsColor,
+               self.model.annotations[idx].colorHex != hex {
+                var next = self.model.annotations
+                next[idx].colorHex = hex
+                self.model.commitAnnotations(next)
+                self.canvas.setAnnotations(next)
+            }
         }
         model.onStrokeScaleChange = { [weak self] scale in
-            self?.canvas.setStrokeScale(scale)
+            guard let self else { return }
+            self.canvas.setStrokeScale(scale)
+            if let sel = self.model.selectedAnnotationID,
+               let idx = self.model.annotations.firstIndex(where: { $0.id == sel }),
+               let meta = self.model.metadata {
+                let sz = meta.pixelSize
+                var next = self.model.annotations
+                next[idx].applyStrokeScale(
+                    lineWidth: ImageAnnotationRenderer.defaultLineWidth(for: sz, scaleMultiplier: scale),
+                    fontSize: ImageAnnotationRenderer.defaultFontSize(for: sz, scaleMultiplier: scale),
+                    stepRadius: ImageAnnotationRenderer.defaultStepRadius(for: sz, scaleMultiplier: scale),
+                    mosaicBlock: max(8, max(sz.width, sz.height) / 140.0 * scale),
+                    blurRadius: max(10, max(sz.width, sz.height) / 120.0 * scale)
+                )
+                guard next[idx] != self.model.annotations[idx] else { return }
+                self.model.commitAnnotations(next)
+                self.canvas.setAnnotations(next)
+            }
+        }
+        model.onStepNumberAdjusted = { [weak self] newVal in
+            guard let self else { return }
+            self.canvas.cancelActiveTextIfNeeded()
+            let clamped = max(0, min(999, newVal))
+            if let sel = self.model.selectedAnnotationID,
+               let idx = self.model.annotations.firstIndex(where: { $0.id == sel }),
+               case .step(_, _, let oldNum, _) = self.model.annotations[idx].kind {
+                guard oldNum != clamped else { return }
+                var next = self.model.annotations
+                next[idx].updateStepNumber(clamped)
+                self.model.commitAnnotations(next)
+                self.canvas.setAnnotations(next)
+                self.model.nextStepNumber = min(999, clamped + 1)
+                self.canvas.setNextStepNumber(self.model.nextStepNumber)
+            } else {
+                self.model.nextStepNumber = clamped
+                self.canvas.setNextStepNumber(clamped)
+            }
         }
         model.onUndo = { [weak self] in
-            guard let self, let prev = self.model.performUndo() else { return }
+            guard let self else { return }
+            self.canvas.cancelActiveTextIfNeeded()
+            guard let prev = self.model.performUndo() else { return }
             self.canvas.setAnnotations(prev)
             self.canvas.setSelectedAnnotation(nil)
+            let nextStep = ImageAnnotation.nextStepNumber(in: prev)
+            self.model.nextStepNumber = nextStep
+            self.canvas.setNextStepNumber(nextStep)
         }
         model.onRedo = { [weak self] in
-            guard let self, let next = self.model.performRedo() else { return }
+            guard let self else { return }
+            self.canvas.cancelActiveTextIfNeeded()
+            guard let next = self.model.performRedo() else { return }
             self.canvas.setAnnotations(next)
             self.canvas.setSelectedAnnotation(nil)
+            let nextStep = ImageAnnotation.nextStepNumber(in: next)
+            self.model.nextStepNumber = nextStep
+            self.canvas.setNextStepNumber(nextStep)
         }
         model.onDeleteSelected = { [weak self] in self?.deleteSelectedAnnotation() }
         model.onClearAnnotations = { [weak self] in
             guard let self, !self.model.annotations.isEmpty else { return }
+            self.canvas.cancelActiveTextIfNeeded()
             self.model.commitAnnotations([])
             self.canvas.setAnnotations([])
             self.canvas.setSelectedAnnotation(nil)
+            self.model.nextStepNumber = 1
+            self.canvas.setNextStepNumber(1)
         }
         model.onCopy = { [weak self] in self?.copyImage() }
         model.onSaveCopy = { [weak self] in self?.saveAsCopy() }
@@ -921,15 +1045,20 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
         canvas.setAnnotationTool(.none)
         canvas.setAnnotations([])
         canvas.setSelectedAnnotation(nil)
+        canvas.setNextStepNumber(1)
         loadCurrentPage()
     }
 
     private func deleteSelectedAnnotation() {
+        canvas.cancelActiveTextIfNeeded()
         guard let sel = model.selectedAnnotationID else { return }
         let next = model.annotations.filter { $0.id != sel }
         model.commitAnnotations(next)
         canvas.setAnnotations(next)
         canvas.setSelectedAnnotation(nil)
+        let nextStep = ImageAnnotation.nextStepNumber(in: next)
+        model.nextStepNumber = nextStep
+        canvas.setNextStepNumber(nextStep)
     }
 
     private var activeExportPageIndex: Int {
@@ -1102,6 +1231,7 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
                             self.canvas.setAnnotationTool(.none)
                             self.canvas.setAnnotations([])
                             self.canvas.setSelectedAnnotation(nil)
+                            self.canvas.setNextStepNumber(1)
                             self.loadCurrentPage()
                         }
                         FinderHUD.showSuccess("已覆盖原图：" + destination.lastPathComponent)
@@ -1244,11 +1374,14 @@ final class ImageViewerWindowController: NSObject, NSWindowDelegate {
     }
 
     private func defaultWindowSize() -> NSSize {
-        guard let visible = NSScreen.main?.visibleFrame else {
-            return NSSize(width: 1080, height: 740)
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else {
+            return NSSize(width: 1360, height: 920)
         }
-        let w = min(1280, max(820, visible.width * 0.74))
-        let h = min(860, max(580, visible.height * 0.78))
+        // 默认占据屏幕可见区域的大面积（约 78% 宽 × 90% 高，与常规大窗口体验一致）
+        let w = min(visible.width - 36, max(900, (visible.width * 0.78).rounded()))
+        let h = min(visible.height - 24, max(640, (visible.height * 0.90).rounded()))
         return NSSize(width: w, height: h)
     }
 

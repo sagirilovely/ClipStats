@@ -185,10 +185,18 @@ final class ScreenshotToolbarModel: ObservableObject {
     @Published var strokeScale: CGFloat = 1.0
     @Published var canUndo: Bool = false
     @Published var canRedo: Bool = false
+    /// 下一个将放置的序号（支持用户在工具条直接自定义起始值或增减）
+    @Published var nextStepNumber: Int = 1
+    /// 当前选中标注是否为序号（用于工具条直接显示并修改选中序号的值）
+    @Published var selectedStepNumber: Int? = nil
+    @Published var hasSelectedAnnotation: Bool = false
+    @Published var selectedAnnotationSupportsColor: Bool = true
 
     var onToolChange: ((ImageAnnotationTool) -> Void)?
     var onColorChange: ((UInt32) -> Void)?
     var onStrokeChange: ((CGFloat) -> Void)?
+    var onStepNumberAdjusted: ((Int) -> Void)?
+    var onDeleteSelected: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
     var onPin: (() -> Void)?
@@ -200,14 +208,31 @@ final class ScreenshotToolbarModel: ObservableObject {
         .rectangle, .ellipse, .arrow, .freehand, .highlighter, .mosaic, .blur, .text, .step
     ]
 
+    var showsSecondaryBar: Bool {
+        activeTool != .none || hasSelectedAnnotation
+    }
+
+    var showsColorPicker: Bool {
+        if hasSelectedAnnotation {
+            return selectedAnnotationSupportsColor
+        }
+        return activeTool != .mosaic && activeTool != .blur && activeTool != .none
+    }
+
     var activeToolHint: String {
+        if selectedStepNumber != nil {
+            return "拖拽手柄缩放/移箭头 · 双击徽章改序号 · ⌫ 删除"
+        }
+        if hasSelectedAnnotation {
+            return "拖拽白点手柄缩放/改端点 · 拖边框移动 · ⌫ 删除"
+        }
         switch activeTool {
         case .none: return ""
-        case .step: return "单击放序号 · 拖拽拉出箭头"
-        case .text: return "点击选区输入文字 · ↩ 确认"
-        case .mosaic, .blur: return "拖拽框选要打码的区域"
-        case .arrow: return "拖拽拉出指示箭头"
-        default: return "在选区内拖拽绘制 · ⌘Z 撤销"
+        case .step: return "单击放序号 · 拖拽拉出箭头 · 双击已有序号可修改"
+        case .text: return "点击选区输入文字 · 双击已有文字可重新编辑"
+        case .mosaic, .blur: return "拖拽框选要打码的区域 · 拖手柄可调整大小"
+        case .arrow: return "拖拽拉出指示箭头 · 松手后可拖两端点调整"
+        default: return "拖拽绘制 · 松手后可直接拖手柄缩放或边框移动"
         }
     }
 }
@@ -231,7 +256,14 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         case moveSelection(lastPoint: CGPoint)
         case resizeSelection(handle: ResizeHandle, initialRect: CGRect, anchor: CGPoint)
         case moveAnnotation(id: UUID, lastImagePoint: CGPoint, snapshot: [ImageAnnotation], moved: Bool)
+        case resizeAnnotation(id: UUID, handle: AnnotationEditHandle, initial: ImageAnnotation, snapshot: [ImageAnnotation], changed: Bool)
         case drawAnnotation(originImagePoint: CGPoint)
+    }
+
+    private enum InlineEditKind {
+        case newText(imageOrigin: CGPoint)
+        case editText(id: UUID)
+        case editStepNumber(id: UUID)
     }
 
     let display: CapturedDisplay
@@ -253,7 +285,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
     private var redoStack: [[ImageAnnotation]] = []
 
     private var activeTextField: NSTextField?
-    private var activeTextOriginImage: CGPoint = .zero
+    private var activeInlineEdit: InlineEditKind?
 
     private let toolbarModel = ScreenshotToolbarModel()
     private var toolbarHost: NSHostingView<ScreenshotFloatingToolbarView>?
@@ -310,7 +342,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         toolbarModel.onToolChange = { [weak self] _ in
             guard let self else { return }
             self.commitTextFieldIfNeeded()
-            self.selectedAnnotationID = nil
+            self.selectAnnotation(nil)
             self.updateToolbarLayout()
             // SwiftUI 对 @Published 变更异步重建二级栏，下一 RunLoop 再用真实 fittingSize 校准位置与尺寸
             DispatchQueue.main.async { [weak self] in
@@ -319,19 +351,69 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             self.updateCursor(at: self.mouseLocationInView)
             self.needsDisplay = true
         }
-        toolbarModel.onColorChange = { [weak self] _ in
+        toolbarModel.onColorChange = { [weak self] newColor in
             guard let self else { return }
             if let field = self.activeTextField {
                 let sample = ImageAnnotation(kind: .text(origin: .zero, text: "", fontSize: 16),
-                                             colorHex: self.toolbarModel.activeColorHex)
+                                             colorHex: newColor)
                 field.textColor = sample.nsColor
                 field.backgroundColor = sample.isLightColor
                     ? NSColor.black.withAlphaComponent(0.76)
                     : NSColor.white.withAlphaComponent(0.90)
             }
+            if let sel = self.selectedAnnotationID,
+               let idx = self.annotations.firstIndex(where: { $0.id == sel }),
+               self.annotations[idx].supportsColor,
+               self.annotations[idx].colorHex != newColor {
+                self.pushUndoSnapshot()
+                self.annotations[idx].colorHex = newColor
+                self.redoStack.removeAll()
+                self.syncUndoState()
+                self.needsDisplay = true
+            }
         }
         toolbarModel.onStrokeChange = { [weak self] _ in
-            self?.needsDisplay = true
+            guard let self else { return }
+            if let sel = self.selectedAnnotationID,
+               let idx = self.annotations.firstIndex(where: { $0.id == sel }) {
+                var updated = self.annotations[idx]
+                updated.applyStrokeScale(
+                    lineWidth: self.activeLineWidth(),
+                    fontSize: self.activeFontSize(),
+                    stepRadius: self.activeStepRadius(),
+                    mosaicBlock: 8.0 * self.display.backingScale * self.toolbarModel.strokeScale,
+                    blurRadius: 9.0 * self.display.backingScale * self.toolbarModel.strokeScale
+                )
+                if updated != self.annotations[idx] {
+                    self.pushUndoSnapshot()
+                    self.annotations[idx] = updated
+                    self.redoStack.removeAll()
+                    self.syncUndoState()
+                }
+            }
+            self.needsDisplay = true
+        }
+        toolbarModel.onStepNumberAdjusted = { [weak self] newVal in
+            guard let self else { return }
+            self.cancelTextFieldIfNeeded()
+            let clamped = max(0, min(999, newVal))
+            if let sel = self.selectedAnnotationID,
+               let idx = self.annotations.firstIndex(where: { $0.id == sel }),
+               case .step(_, _, let oldNum, _) = self.annotations[idx].kind {
+                guard oldNum != clamped else { return }
+                self.pushUndoSnapshot()
+                self.annotations[idx].updateStepNumber(clamped)
+                self.toolbarModel.selectedStepNumber = clamped
+                self.toolbarModel.nextStepNumber = min(999, clamped + 1)
+                self.redoStack.removeAll()
+                self.syncUndoState()
+                self.needsDisplay = true
+            } else {
+                self.toolbarModel.nextStepNumber = clamped
+            }
+        }
+        toolbarModel.onDeleteSelected = { [weak self] in
+            self?.deleteSelectedAnnotation()
         }
         toolbarModel.onUndo = { [weak self] in self?.performUndo() }
         toolbarModel.onRedo = { [weak self] in self?.performRedo() }
@@ -381,7 +463,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             selectionRect = .zero
             annotations.removeAll()
             draftAnnotation = nil
-            selectedAnnotationID = nil
+            selectAnnotation(nil)
+            toolbarModel.nextStepNumber = 1
             undoStack.removeAll()
             redoStack.removeAll()
             syncUndoState()
@@ -395,8 +478,55 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
 
     // MARK: - 坐标换算
 
+    private func selectAnnotation(_ id: UUID?) {
+        let hadBar = toolbarModel.showsSecondaryBar
+        let hadStep = toolbarModel.selectedStepNumber != nil
+        let hadSelected = toolbarModel.hasSelectedAnnotation
+        let hadColor = toolbarModel.showsColorPicker
+        selectedAnnotationID = id
+        toolbarModel.hasSelectedAnnotation = (id != nil)
+        if let id, let item = annotations.first(where: { $0.id == id }) {
+            if case .step(_, _, let num, _) = item.kind {
+                toolbarModel.selectedStepNumber = num
+            } else {
+                toolbarModel.selectedStepNumber = nil
+            }
+            toolbarModel.selectedAnnotationSupportsColor = item.supportsColor
+            if item.supportsColor {
+                toolbarModel.activeColorHex = item.colorHex
+            }
+        } else {
+            toolbarModel.selectedStepNumber = nil
+            toolbarModel.selectedAnnotationSupportsColor = true
+        }
+        if hadBar != toolbarModel.showsSecondaryBar
+            || hadStep != (toolbarModel.selectedStepNumber != nil)
+            || hadSelected != toolbarModel.hasSelectedAnnotation
+            || hadColor != toolbarModel.showsColorPicker {
+            DispatchQueue.main.async { [weak self] in
+                self?.updateToolbarLayout()
+            }
+        }
+    }
+
+    private func deleteSelectedAnnotation() {
+        cancelTextFieldIfNeeded()
+        guard let sel = selectedAnnotationID else { return }
+        pushUndoSnapshot()
+        annotations.removeAll { $0.id == sel }
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
+        redoStack.removeAll()
+        syncUndoState()
+        needsDisplay = true
+    }
+
     private func viewToImage(_ pt: CGPoint) -> CGPoint {
         CGPoint(x: pt.x * scaleX, y: pt.y * scaleY)
+    }
+
+    private func imageToView(_ pt: CGPoint) -> CGPoint {
+        CGPoint(x: pt.x / scaleX, y: pt.y / scaleY)
     }
 
     private func clampToBounds(_ pt: CGPoint) -> CGPoint {
@@ -463,6 +593,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
                 ImageAnnotationRenderer.draw(
                     annotations: all,
                     selectedID: selectedAnnotationID,
+                    handlePixelScale: scaleX,
                     in: ctx,
                     imageSize: CGSize(width: display.image.width, height: display.image.height),
                     sourceImage: display.image
@@ -741,12 +872,28 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             return
         }
         if phase == .selected {
+            // 若悬停在当前选中标注的控制手柄上，优先给出缩放/调整光标
+            if let sel = selectedAnnotationID,
+               let item = annotations.first(where: { $0.id == sel }),
+               let aHandle = item.hitTestHandle(at: viewToImage(point), tolerance: 9 * scaleX) {
+                switch aHandle {
+                case .left, .right: NSCursor.resizeLeftRight.set()
+                case .top, .bottom: NSCursor.resizeUpDown.set()
+                default: NSCursor.crosshair.set()
+                }
+                return
+            }
             if toolbarModel.activeTool == .text {
                 NSCursor.iBeam.set()
                 return
             }
             if toolbarModel.activeTool != .none {
-                NSCursor.crosshair.set()
+                let imgPt = viewToImage(point)
+                if annotations.contains(where: { $0.hitTestBody(at: imgPt, tolerance: 7 * scaleX, hollowInterior: true) }) {
+                    NSCursor.openHand.set()
+                } else {
+                    NSCursor.crosshair.set()
+                }
                 return
             }
             if let handle = hitTestHandle(at: point) {
@@ -870,11 +1017,56 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         // 2. 已选定态
         guard phase == .selected else { return }
 
-        // 2a. 正在使用标注工具
+        // 2a. 正在使用标注工具（先支持直接拖动手柄缩放 / 双击改序号文字 / 拖边框移动已有标注，无需频繁切工具）
         if toolbarModel.activeTool != .none {
-            guard selectionRect.contains(pt) else { return }
             let imgPt = viewToImage(pt)
 
+            // 1) 优先命中当前选中标注的编辑手柄（允许手柄略微伸出选区边界也能抓到）
+            if let sel = selectedAnnotationID,
+               let item = annotations.first(where: { $0.id == sel }),
+               let aHandle = item.hitTestHandle(at: imgPt, tolerance: 10 * scaleX) {
+                dragMode = .resizeAnnotation(id: item.id, handle: aHandle, initial: item, snapshot: annotations, changed: false)
+                needsDisplay = true
+                return
+            }
+
+            guard selectionRect.contains(pt) else { return }
+
+            // 2) 双击已有序号或文字标注（限定 .step/.text，避免被后画的空心框遮挡）→ 就地弹出编辑框修改数字/文本
+            if event.clickCount == 2,
+               let hit = annotations.last(where: { item in
+                   switch item.kind {
+                   case .step, .text:
+                       return item.hitTestBody(at: imgPt, tolerance: 8 * scaleX, hollowInterior: false)
+                   default:
+                       return false
+                   }
+               }) {
+                if case .step(let center, _, let number, _) = hit.kind {
+                    selectAnnotation(hit.id)
+                    beginStepNumberInput(for: hit.id, currentNumber: number, atViewPoint: imageToView(center))
+                    return
+                }
+                if case .text(_, let text, let fontSize) = hit.kind {
+                    selectAnnotation(hit.id)
+                    let box = hit.boundingBox
+                    beginEditExistingText(for: hit.id, currentText: text, fontSize: fontSize,
+                                          centeredAtViewPoint: imageToView(CGPoint(x: box.midX, y: box.midY)))
+                    return
+                }
+            }
+
+            // 3) 单击已有标注的边框/主体（空心框仅命中边框，确保仍可在大框内部画小框）→ 选中并直接拖动移动
+            if let hit = annotations.last(where: { $0.hitTestBody(at: imgPt, tolerance: 7 * scaleX, hollowInterior: true) }) {
+                selectAnnotation(hit.id)
+                dragMode = .moveAnnotation(id: hit.id, lastImagePoint: imgPt, snapshot: annotations, moved: false)
+                NSCursor.closedHand.set()
+                needsDisplay = true
+                return
+            }
+
+            // 4) 空白处开始绘制新标注
+            selectAnnotation(nil)
             if toolbarModel.activeTool == .text {
                 beginTextInput(atViewPoint: pt, imageOrigin: imgPt)
                 return
@@ -907,7 +1099,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
                                                   colorHex: toolbarModel.activeColorHex, lineWidth: lw)
             case .step:
                 let radius = activeStepRadius()
-                let nextNum = ImageAnnotation.nextStepNumber(in: annotations)
+                let nextNum = toolbarModel.nextStepNumber
                 draftAnnotation = ImageAnnotation(kind: .step(center: imgPt, pointer: nil, number: nextNum, radius: radius),
                                                   colorHex: toolbarModel.activeColorHex, lineWidth: lw)
             case .none, .text:
@@ -918,26 +1110,59 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
-        // 2b. 浏览/调选区态：手柄缩放 / 双击复制 / 选中标注拖动 / 拖动选区 / 外部重框
+        // 2b. 选择/调选区态：优先命中选中标注手柄 → 选区 8 手柄 → 双击改序号/文字或复制 → 命中标注移动 → 拖动选区 → 外部重框
+        let imgPt = viewToImage(pt)
+        if let sel = selectedAnnotationID,
+           let item = annotations.first(where: { $0.id == sel }),
+           let aHandle = item.hitTestHandle(at: imgPt, tolerance: 10 * scaleX) {
+            dragMode = .resizeAnnotation(id: item.id, handle: aHandle, initial: item, snapshot: annotations, changed: false)
+            needsDisplay = true
+            return
+        }
+
         if let handle = hitTestHandle(at: pt) {
+            selectAnnotation(nil)
             dragMode = .resizeSelection(handle: handle, initialRect: selectionRect, anchor: pt)
             toolbarHost?.isHidden = true
             return
         }
 
         if selectionRect.contains(pt) {
+            // 双击优先命中可就地编辑的序号/文字（即使外围画有空心矩形框）
+            if event.clickCount == 2,
+               let editHit = annotations.last(where: { item in
+                   switch item.kind {
+                   case .step, .text:
+                       return item.hitTestBody(at: imgPt, tolerance: 8 * scaleX, hollowInterior: false)
+                   default:
+                       return false
+                   }
+               }) {
+                if case .step(let center, _, let number, _) = editHit.kind {
+                    selectAnnotation(editHit.id)
+                    beginStepNumberInput(for: editHit.id, currentNumber: number, atViewPoint: imageToView(center))
+                    return
+                }
+                if case .text(_, let text, let fontSize) = editHit.kind {
+                    selectAnnotation(editHit.id)
+                    let box = editHit.boundingBox
+                    beginEditExistingText(for: editHit.id, currentText: text, fontSize: fontSize,
+                                          centeredAtViewPoint: imageToView(CGPoint(x: box.midX, y: box.midY)))
+                    return
+                }
+            }
+            if let hit = annotations.last(where: { $0.hitTestBody(at: imgPt, tolerance: 8 * scaleX, hollowInterior: true) }) {
+                selectAnnotation(hit.id)
+                dragMode = .moveAnnotation(id: hit.id, lastImagePoint: imgPt, snapshot: annotations, moved: false)
+                NSCursor.closedHand.set()
+                needsDisplay = true
+                return
+            }
             if event.clickCount == 2 {
                 emitSelectionAction { .copy($0) }
                 return
             }
-            let imgPt = viewToImage(pt)
-            if let hit = annotations.last(where: { $0.boundingBox.contains(imgPt) }) {
-                selectedAnnotationID = hit.id
-                dragMode = .moveAnnotation(id: hit.id, lastImagePoint: imgPt, snapshot: annotations, moved: false)
-                needsDisplay = true
-                return
-            }
-            selectedAnnotationID = nil
+            selectAnnotation(nil)
             dragMode = .moveSelection(lastPoint: pt)
             NSCursor.closedHand.set()
             toolbarHost?.isHidden = true
@@ -948,7 +1173,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         // 在选区外点击拖拽 → 开启全新选区（清空旧标注）
         annotations.removeAll()
         draftAnnotation = nil
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = 1
         undoStack.removeAll()
         redoStack.removeAll()
         syncUndoState()
@@ -1014,6 +1240,18 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             if let idx = annotations.firstIndex(where: { $0.id == id }) {
                 annotations[idx].translate(dx: imgPt.x - lastImgPt.x, dy: imgPt.y - lastImgPt.y)
                 dragMode = .moveAnnotation(id: id, lastImagePoint: imgPt, snapshot: snapshot, moved: true)
+                needsDisplay = true
+            }
+
+        case .resizeAnnotation(let id, let handle, let initial, let snapshot, _):
+            let clampedPt = CGPoint(
+                x: min(max(selectionRect.minX, pt.x), selectionRect.maxX),
+                y: min(max(selectionRect.minY, pt.y), selectionRect.maxY)
+            )
+            let imgPt = viewToImage(clampedPt)
+            if let idx = annotations.firstIndex(where: { $0.id == id }) {
+                annotations[idx].applyHandleDrag(handle, to: imgPt, initial: initial, shiftHeld: event.modifierFlags.contains(.shift))
+                dragMode = .resizeAnnotation(id: id, handle: handle, initial: initial, snapshot: snapshot, changed: true)
                 needsDisplay = true
             }
 
@@ -1097,6 +1335,17 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
                 redoStack.removeAll()
                 syncUndoState()
             }
+            updateCursor(at: mouseLocationInView)
+            needsDisplay = true
+
+        case .resizeAnnotation(_, _, _, let snapshot, let changed):
+            if changed {
+                undoStack.append(snapshot)
+                if undoStack.count > 50 { undoStack.removeFirst() }
+                redoStack.removeAll()
+                syncUndoState()
+            }
+            updateCursor(at: mouseLocationInView)
             needsDisplay = true
 
         case .drawAnnotation:
@@ -1105,6 +1354,11 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
             if isMeaningful(finished) {
                 pushUndoSnapshot()
                 annotations.append(finished)
+                // 画完松手后自动选中，用户可立即拖拽手柄缩放或拖动边框微调，无需撤销重画
+                selectAnnotation(finished.id)
+                if case .step(_, _, let placedNum, _) = finished.kind {
+                    toolbarModel.nextStepNumber = min(999, placedNum + 1)
+                }
                 redoStack.removeAll()
                 syncUndoState()
             }
@@ -1188,13 +1442,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         }
 
         // ⌫ / ⌦：删除选中的标注
-        if (code == 51 || code == 117), let sel = selectedAnnotationID {
-            pushUndoSnapshot()
-            annotations.removeAll { $0.id == sel }
-            selectedAnnotationID = nil
-            redoStack.removeAll()
-            syncUndoState()
-            needsDisplay = true
+        if (code == 51 || code == 117), selectedAnnotationID != nil {
+            deleteSelectedAnnotation()
             return true
         }
 
@@ -1253,7 +1502,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(annotations)
         annotations = prev
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
         syncUndoState()
         needsDisplay = true
     }
@@ -1263,7 +1513,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(annotations)
         annotations = next
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
         syncUndoState()
         needsDisplay = true
     }
@@ -1273,7 +1524,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         toolbarModel.canRedo = !redoStack.isEmpty
     }
 
-    // MARK: - 文字标注输入
+    // MARK: - 文字与序号就地输入/编辑
 
     private func beginTextInput(atViewPoint viewPoint: CGPoint, imageOrigin: CGPoint) {
         commitTextFieldIfNeeded()
@@ -1299,32 +1550,112 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextFieldDelegate {
         addSubview(field)
         window?.makeFirstResponder(field)
         activeTextField = field
-        // 按夹紧后的输入框视觉位置反算原图坐标，避免在选区右/下边缘点击输入后提交跳位被裁切
-        activeTextOriginImage = viewToImage(CGPoint(x: x + 4, y: y + 4))
+        activeInlineEdit = .newText(imageOrigin: viewToImage(CGPoint(x: x + 4, y: y + 4)))
+    }
+
+    private func beginEditExistingText(for id: UUID, currentText: String, fontSize imgFontSize: CGFloat, centeredAtViewPoint centerPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let screenFontSize = min(max(13, imgFontSize / scaleY), 32)
+        let fieldW: CGFloat = min(260, max(150, selectionRect.width - 16))
+        let fieldH: CGFloat = screenFontSize * 1.55 + 8
+        let x = min(max(selectionRect.minX + 4, centerPoint.x - fieldW * 0.5), max(selectionRect.minX + 4, bounds.width - fieldW - 8))
+        let y = min(max(selectionRect.minY + 4, centerPoint.y - fieldH * 0.5), max(selectionRect.minY + 4, bounds.height - fieldH - 8))
+
+        let colorHex = annotations.first(where: { $0.id == id })?.colorHex ?? toolbarModel.activeColorHex
+        let sample = ImageAnnotation(kind: .text(origin: .zero, text: currentText, fontSize: imgFontSize), colorHex: colorHex)
+        let field = NSTextField(frame: CGRect(x: x, y: y, width: fieldW, height: fieldH))
+        field.stringValue = currentText
+        field.font = NSFont.systemFont(ofSize: screenFontSize, weight: .semibold)
+        field.textColor = sample.nsColor
+        field.backgroundColor = sample.isLightColor
+            ? NSColor.black.withAlphaComponent(0.76)
+            : NSColor.white.withAlphaComponent(0.90)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editText(id: id)
+    }
+
+    private func beginStepNumberInput(for id: UUID, currentNumber: Int, atViewPoint viewPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let fieldW: CGFloat = 62
+        let fieldH: CGFloat = 28
+        let x = min(max(6, viewPoint.x - fieldW * 0.5), max(6, bounds.width - fieldW - 6))
+        let y = min(max(6, viewPoint.y - fieldH * 0.5), max(6, bounds.height - fieldH - 6))
+
+        let field = NSTextField(frame: CGRect(x: x, y: y, width: fieldW, height: fieldH))
+        field.stringValue = "\(currentNumber)"
+        field.alignment = .center
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.placeholderString = "序号"
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editStepNumber(id: id)
     }
 
     func commitTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
+        let editKind = activeInlineEdit
         activeTextField = nil
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeInlineEdit = nil
+        let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
-        guard !text.isEmpty else { return }
-        pushUndoSnapshot()
-        let item = ImageAnnotation(
-            kind: .text(origin: activeTextOriginImage, text: text, fontSize: activeFontSize()),
-            colorHex: toolbarModel.activeColorHex,
-            lineWidth: activeLineWidth()
-        )
-        annotations.append(item)
-        redoStack.removeAll()
-        syncUndoState()
-        needsDisplay = true
+        guard let editKind else { return }
+
+        switch editKind {
+        case .newText(let imageOrigin):
+            guard !raw.isEmpty else { return }
+            pushUndoSnapshot()
+            let item = ImageAnnotation(
+                kind: .text(origin: imageOrigin, text: raw, fontSize: activeFontSize()),
+                colorHex: toolbarModel.activeColorHex,
+                lineWidth: activeLineWidth()
+            )
+            annotations.append(item)
+            selectAnnotation(item.id)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+
+        case .editText(let id):
+            guard !raw.isEmpty, let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            if case .text(_, let oldText, _) = annotations[idx].kind, oldText == raw { return }
+            pushUndoSnapshot()
+            annotations[idx].updateText(raw)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+
+        case .editStepNumber(let id):
+            guard let num = Int(raw), let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            let clamped = max(0, min(999, num))
+            if case .step(_, _, let oldNum, _) = annotations[idx].kind, oldNum == clamped { return }
+            pushUndoSnapshot()
+            annotations[idx].updateStepNumber(clamped)
+            toolbarModel.selectedStepNumber = clamped
+            toolbarModel.nextStepNumber = min(999, clamped + 1)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+        }
     }
 
     func cancelTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
         activeTextField = nil
+        activeInlineEdit = nil
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
     }
@@ -1395,8 +1726,9 @@ struct ScreenshotFloatingToolbarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // 主栏：标注工具 + 撤销重做 + 钉住 / 保存 / 复制 / 取消
+            // 主栏：选择/编辑 + 标注工具 + 撤销重做 + 钉住 / 保存 / 复制 / 取消
             HStack(spacing: 4) {
+                selectToolButton
                 ForEach(ScreenshotToolbarModel.screenshotTools) { tool in
                     toolButton(tool)
                 }
@@ -1450,11 +1782,11 @@ struct ScreenshotFloatingToolbarView: View {
             )
             .shadow(color: .black.opacity(0.26), radius: 14, y: 5)
 
-            // 二级属性栏：仅激活任意标注工具时展开
-            if model.activeTool != .none {
+            // 二级属性栏：激活任意标注工具或选中已有标注时展开
+            if model.showsSecondaryBar {
                 HStack(spacing: 10) {
-                    // 颜色选择
-                    if model.activeTool != .mosaic && model.activeTool != .blur {
+                    // 颜色选择（按选中标注或当前工具是否支持颜色决定）
+                    if model.showsColorPicker {
                         HStack(spacing: 5) {
                             ForEach(ImageAnnotationColor.presets) { preset in
                                 Button {
@@ -1485,6 +1817,26 @@ struct ScreenshotFloatingToolbarView: View {
                         strokeDot(scale: 1.55, diameter: 12, label: "粗")
                     }
 
+                    // 自定义序号值控制（当前为序号工具或选中了某个序号徽章）
+                    if model.activeTool == .step || model.selectedStepNumber != nil {
+                        toolbarDivider
+                        stepNumberStepper
+                    }
+
+                    if model.hasSelectedAnnotation {
+                        toolbarDivider
+                        Button {
+                            model.onDeleteSelected?()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.red)
+                                .frame(width: 22, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .help("删除选中标注 (⌫)")
+                    }
+
                     if !model.activeToolHint.isEmpty {
                         toolbarDivider
                         Text(model.activeToolHint)
@@ -1500,6 +1852,66 @@ struct ScreenshotFloatingToolbarView: View {
             }
         }
         .fixedSize()
+    }
+
+    private var selectToolButton: some View {
+        let active = model.activeTool == .none
+        return Button {
+            model.activeTool = .none
+            model.onToolChange?(.none)
+        } label: {
+            Image(systemName: "cursorarrow")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(active ? Color.white : Color.primary)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(active ? Color.accentColor : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("选择/移动/缩放标注或调整选区")
+    }
+
+    private var stepNumberStepper: some View {
+        let value = model.selectedStepNumber ?? model.nextStepNumber
+        let label = model.selectedStepNumber != nil ? "当前序号" : "下一序号"
+        return HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Button {
+                model.onStepNumberAdjusted?(max(0, value - 1))
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(value <= 0)
+
+            Text("\(value)")
+                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                .frame(minWidth: 22)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1.5)
+                .background(Color.primary.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+            Button {
+                model.onStepNumberAdjusted?(min(999, value + 1))
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(value >= 999)
+        }
     }
 
     private var toolbarDivider: some View {

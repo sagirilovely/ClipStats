@@ -71,26 +71,41 @@ private final class ImageTiledLayer: CATiledLayer {
         let scaleX = CGFloat(image.width) / size.width
         let scaleY = CGFloat(image.height) / size.height
 
+        // 根据 Core Animation 实际内容的翻转态换算坐标：
+        // - contentsAreFlipped() == true：ctx 原点在左上角（y 向下），与 CGImage.cropping 一致，绘制时局部翻转
+        // - contentsAreFlipped() == false：ctx 原点在左下角（y 向上），裁剪需换算到左上角原点，绘制时无需翻转
+        let flipped = contentsAreFlipped()
+        let cropY: CGFloat = flipped
+            ? floor(tileRect.minY * scaleY)
+            : floor((size.height - tileRect.maxY) * scaleY)
+
         let cropRect = CGRect(
             x: floor(tileRect.minX * scaleX),
-            y: floor(tileRect.minY * scaleY),
+            y: cropY,
             width: max(1, ceil(tileRect.width * scaleX)),
             height: max(1, ceil(tileRect.height * scaleY))
         ).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
 
         guard !cropRect.isEmpty, let tile = image.cropping(to: cropRect) else { return }
 
+        let destY: CGFloat = flipped
+            ? cropRect.minY / scaleY
+            : size.height - cropRect.maxY / scaleY
         let destRect = CGRect(
             x: cropRect.minX / scaleX,
-            y: cropRect.minY / scaleY,
+            y: destY,
             width: cropRect.width / scaleX,
             height: cropRect.height / scaleY
         )
         ctx.saveGState()
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: destRect.minX, y: destRect.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(tile, in: CGRect(x: 0, y: 0, width: destRect.width, height: destRect.height))
+        if flipped {
+            ctx.translateBy(x: destRect.minX, y: destRect.maxY)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(tile, in: CGRect(x: 0, y: 0, width: destRect.width, height: destRect.height))
+        } else {
+            ctx.draw(tile, in: destRect)
+        }
         ctx.restoreGState()
     }
 }
@@ -110,8 +125,9 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
     var activeTool: ImageAnnotationTool = .none {
         didSet {
             commitTextFieldIfNeeded()
-            if activeTool != .none {
+            if activeTool != .none, selectedID != nil {
                 selectedID = nil
+                onSelectionChange?(nil)
             }
             window?.invalidateCursorRects(for: self)
             needsDisplay = true
@@ -119,6 +135,7 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
     }
     var activeColorHex: UInt32 = ImageAnnotationColor.presets[0].hex
     var strokeScale: CGFloat = 1.0
+    var nextStepNumber: Int = 1
 
     var annotations: [ImageAnnotation] = [] {
         didSet { needsDisplay = true }
@@ -129,17 +146,38 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
 
     var onCommitAnnotations: (([ImageAnnotation]) -> Void)?
     var onSelectionChange: ((UUID?) -> Void)?
+    var onNextStepNumberChange: ((Int) -> Void)?
     var onPanDrag: ((CGPoint, CGPoint) -> Void)?
     var onDoubleClickViewport: ((CGPoint) -> Void)?
+
+    private enum InlineEditKind {
+        case newText(imageOrigin: CGPoint)
+        case editText(id: UUID)
+        case editStepNumber(id: UUID)
+    }
 
     private var draft: ImageAnnotation?
     private var dragOriginImage: CGPoint = .zero
     private var isDraggingSelection = false
     private var didMoveSelection = false
+    private var resizingHandle: AnnotationEditHandle?
+    private var resizeInitialAnnotation: ImageAnnotation?
+    private var didResizeSelection = false
     private var isPanning = false
     private var lastPanScreenPoint: CGPoint = .zero
     private var activeTextField: NSTextField?
-    private var activeTextOriginImage: CGPoint = .zero
+    private var activeInlineEdit: InlineEditKind?
+
+    private func handlePixelScale() -> CGFloat {
+        let imgToView = imageToViewportTransformProvider?() ?? .identity
+        let viewScale = max(0.02, hypot(imgToView.a, imgToView.b))
+        return 1.0 / viewScale
+    }
+
+    private func viewportPoint(fromImage imgPt: CGPoint) -> CGPoint {
+        let imgToView = imageToViewportTransformProvider?() ?? .identity
+        return imgPt.applying(imgToView)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext,
@@ -159,6 +197,7 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         ImageAnnotationRenderer.draw(
             annotations: all,
             selectedID: selectedID,
+            handlePixelScale: handlePixelScale(),
             in: ctx,
             imageSize: imageSize,
             sourceImage: previewSourceImage
@@ -196,18 +235,56 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         commitTextFieldIfNeeded()
         let viewPoint = convert(event.locationInWindow, from: nil)
         guard let point = imagePoint(from: event) else { return }
+        let pScale = handlePixelScale()
 
-        if activeTool == .none {
-            if event.clickCount == 2 {
-                onDoubleClickViewport?(viewPoint)
+        // 1) 无论当前是否处于绘制工具，优先命中当前选中标注的控制手柄进行缩放/改端点
+        if let sel = selectedID,
+           let item = annotations.first(where: { $0.id == sel }),
+           let handle = item.hitTestHandle(at: point, tolerance: 10 * pScale) {
+            resizingHandle = handle
+            resizeInitialAnnotation = item
+            didResizeSelection = false
+            needsDisplay = true
+            return
+        }
+
+        // 2) 双击已有序号或文字标注（限定 .step/.text，防止被后画的空心矩形/椭圆遮挡）→ 就地修改数字或文本
+        if event.clickCount == 2,
+           let hit = annotations.last(where: { item in
+               switch item.kind {
+               case .step, .text:
+                   return item.hitTestBody(at: point, tolerance: 8 * pScale, hollowInterior: false)
+               default:
+                   return false
+               }
+           }) {
+            if case .step(let center, _, let number, _) = hit.kind {
+                selectedID = hit.id
+                onSelectionChange?(hit.id)
+                beginStepNumberInput(for: hit.id, currentNumber: number, atViewport: viewportPoint(fromImage: center))
                 return
             }
-            if let hit = annotations.last(where: { $0.boundingBox.contains(point) }) {
+            if case .text(_, let text, let fontSize) = hit.kind {
+                selectedID = hit.id
+                onSelectionChange?(hit.id)
+                let box = hit.boundingBox
+                let centerPt = viewportPoint(fromImage: CGPoint(x: box.midX, y: box.midY))
+                beginEditExistingText(for: hit.id, currentText: text, fontSize: fontSize, centeredAtViewport: centerPt)
+                return
+            }
+        }
+
+        if activeTool == .none {
+            if let hit = annotations.last(where: { $0.hitTestBody(at: point, tolerance: 8 * pScale, hollowInterior: true) }) {
                 selectedID = hit.id
                 onSelectionChange?(hit.id)
                 dragOriginImage = point
                 isDraggingSelection = true
                 didMoveSelection = false
+                return
+            }
+            if event.clickCount == 2 {
+                onDoubleClickViewport?(viewPoint)
                 return
             }
             if selectedID != nil {
@@ -218,6 +295,21 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
             lastPanScreenPoint = NSEvent.mouseLocation
             NSCursor.closedHand.set()
             return
+        }
+
+        // 绘制工具模式下，单击已有标注边框/主体也可以直接选中并拖动移动（空心框仅命中边框）
+        if let hit = annotations.last(where: { $0.hitTestBody(at: point, tolerance: 7 * pScale, hollowInterior: true) }) {
+            selectedID = hit.id
+            onSelectionChange?(hit.id)
+            dragOriginImage = point
+            isDraggingSelection = true
+            didMoveSelection = false
+            return
+        }
+
+        if selectedID != nil {
+            selectedID = nil
+            onSelectionChange?(nil)
         }
 
         if activeTool == .text {
@@ -246,8 +338,7 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
             draft = ImageAnnotation(kind: .blur(rect: CGRect(origin: point, size: .zero), radius: radius), colorHex: activeColorHex, lineWidth: lineWidth)
         case .step:
             let radius = ImageAnnotationRenderer.defaultStepRadius(for: imageSize, scaleMultiplier: strokeScale)
-            let number = ImageAnnotation.nextStepNumber(in: annotations)
-            draft = ImageAnnotation(kind: .step(center: point, pointer: nil, number: number, radius: radius),
+            draft = ImageAnnotation(kind: .step(center: point, pointer: nil, number: nextStepNumber, radius: radius),
                                     colorHex: activeColorHex, lineWidth: lineWidth)
         case .none, .text:
             break
@@ -264,6 +355,14 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         }
 
         guard let point = imagePoint(from: event) else { return }
+
+        if let handle = resizingHandle, let initial = resizeInitialAnnotation, let selectedID,
+           let idx = annotations.firstIndex(where: { $0.id == selectedID }) {
+            annotations[idx].applyHandleDrag(handle, to: point, initial: initial, shiftHeld: event.modifierFlags.contains(.shift))
+            didResizeSelection = true
+            needsDisplay = true
+            return
+        }
 
         if isDraggingSelection, let selectedID,
            let idx = annotations.firstIndex(where: { $0.id == selectedID }) {
@@ -320,6 +419,16 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
             return
         }
 
+        if resizingHandle != nil {
+            resizingHandle = nil
+            resizeInitialAnnotation = nil
+            if didResizeSelection {
+                onCommitAnnotations?(annotations)
+            }
+            didResizeSelection = false
+            return
+        }
+
         if isDraggingSelection {
             isDraggingSelection = false
             if didMoveSelection {
@@ -333,6 +442,12 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         draft = nil
         if isMeaningful(finished) {
             annotations.append(finished)
+            selectedID = finished.id
+            onSelectionChange?(finished.id)
+            if case .step(_, _, let placedNum, _) = finished.kind {
+                nextStepNumber = min(999, placedNum + 1)
+                onNextStepNumberChange?(nextStepNumber)
+            }
             onCommitAnnotations?(annotations)
         }
         needsDisplay = true
@@ -382,29 +497,107 @@ private final class ImageAnnotationOverlayView: NSView, NSTextFieldDelegate {
         addSubview(field)
         window?.makeFirstResponder(field)
         activeTextField = field
-        activeTextOriginImage = imageOrigin
+        activeInlineEdit = .newText(imageOrigin: imageOrigin)
+    }
+
+    private func beginEditExistingText(for id: UUID, currentText: String, fontSize imgFontSize: CGFloat, centeredAtViewport centerPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let imgToView = imageToViewportTransformProvider?() ?? .identity
+        let viewScale = hypot(imgToView.a, imgToView.b)
+        let screenFontSize = min(max(13, imgFontSize * viewScale), 36)
+
+        let fieldW: CGFloat = min(260, max(160, bounds.width - 32))
+        let fieldH: CGFloat = screenFontSize * 1.55 + 8
+        let clampedX = min(max(12, centerPoint.x - fieldW * 0.5), max(12, bounds.width - fieldW - 12))
+        let clampedY = min(max(56, centerPoint.y - fieldH * 0.5), max(56, bounds.height - fieldH - 64))
+
+        let colorHex = annotations.first(where: { $0.id == id })?.colorHex ?? activeColorHex
+        let sample = ImageAnnotation(kind: .text(origin: .zero, text: currentText, fontSize: imgFontSize), colorHex: colorHex)
+        let field = NSTextField(frame: CGRect(x: clampedX, y: clampedY, width: fieldW, height: fieldH))
+        field.stringValue = currentText
+        field.font = NSFont.systemFont(ofSize: screenFontSize, weight: .semibold)
+        field.textColor = sample.nsColor
+        field.backgroundColor = sample.isLightColor
+            ? NSColor.black.withAlphaComponent(0.72)
+            : NSColor.white.withAlphaComponent(0.88)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editText(id: id)
+    }
+
+    private func beginStepNumberInput(for id: UUID, currentNumber: Int, atViewport viewPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let fieldW: CGFloat = 62
+        let fieldH: CGFloat = 28
+        let clampedX = min(max(12, viewPoint.x - fieldW * 0.5), max(12, bounds.width - fieldW - 12))
+        let clampedY = min(max(56, viewPoint.y - fieldH * 0.5), max(56, bounds.height - fieldH - 64))
+
+        let field = NSTextField(frame: CGRect(x: clampedX, y: clampedY, width: fieldW, height: fieldH))
+        field.stringValue = "\(currentNumber)"
+        field.alignment = .center
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editStepNumber(id: id)
     }
 
     func commitTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
+        let editKind = activeInlineEdit
         activeTextField = nil
+        activeInlineEdit = nil
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         field.removeFromSuperview()
-        guard !text.isEmpty else { return }
-        let imgFontSize = ImageAnnotationRenderer.defaultFontSize(for: imageSize, scaleMultiplier: strokeScale)
-        let item = ImageAnnotation(
-            kind: .text(origin: activeTextOriginImage, text: text, fontSize: imgFontSize),
-            colorHex: activeColorHex,
-            lineWidth: ImageAnnotationRenderer.defaultLineWidth(for: imageSize, scaleMultiplier: strokeScale)
-        )
-        annotations.append(item)
-        onCommitAnnotations?(annotations)
+        guard let editKind else { return }
+
+        switch editKind {
+        case .newText(let origin):
+            guard !text.isEmpty else { return }
+            let imgFontSize = ImageAnnotationRenderer.defaultFontSize(for: imageSize, scaleMultiplier: strokeScale)
+            let item = ImageAnnotation(
+                kind: .text(origin: origin, text: text, fontSize: imgFontSize),
+                colorHex: activeColorHex,
+                lineWidth: ImageAnnotationRenderer.defaultLineWidth(for: imageSize, scaleMultiplier: strokeScale)
+            )
+            annotations.append(item)
+            selectedID = item.id
+            onSelectionChange?(item.id)
+            onCommitAnnotations?(annotations)
+
+        case .editText(let id):
+            guard !text.isEmpty, let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            if case .text(_, let oldText, _) = annotations[idx].kind, oldText == text { return }
+            annotations[idx].updateText(text)
+            onCommitAnnotations?(annotations)
+
+        case .editStepNumber(let id):
+            guard let num = Int(text), let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            let clamped = max(0, min(999, num))
+            if case .step(_, _, let oldNum, _) = annotations[idx].kind, oldNum == clamped { return }
+            annotations[idx].updateStepNumber(clamped)
+            nextStepNumber = min(999, clamped + 1)
+            onNextStepNumberChange?(nextStepNumber)
+            onCommitAnnotations?(annotations)
+        }
     }
 
     func cancelTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
         // 必须先置 nil 再 removeFromSuperview，防止 controlTextDidEndEditing 误提交
         activeTextField = nil
+        activeInlineEdit = nil
         field.removeFromSuperview()
     }
 
@@ -562,12 +755,12 @@ private final class ImageDocumentView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        previewLayer.isGeometryFlipped = true
+        // ImageDocumentView 本身已是 isFlipped = true（父层 isGeometryFlipped = true）；
+        // 子层保持默认 isGeometryFlipped = false，避免双次翻转导致大瓦片图层倒置。
         previewLayer.contentsGravity = .resize
         previewLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
         layer?.addSublayer(previewLayer)
 
-        tiledLayer.isGeometryFlipped = true
         tiledLayer.isHidden = true
         tiledLayer.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "transform": NSNull()]
         layer?.addSublayer(tiledLayer)
@@ -659,6 +852,7 @@ final class ImageCanvasView: NSView {
     var onNeedFullResolution: (() -> Void)?
     var onAnnotationsChange: (([ImageAnnotation]) -> Void)?
     var onSelectionChange: ((UUID?) -> Void)?
+    var onNextStepNumberChange: ((Int) -> Void)?
 
     var currentMagnification: CGFloat {
         isSVGMode ? svgZoom : scrollView.magnification
@@ -707,6 +901,9 @@ final class ImageCanvasView: NSView {
         }
         annotationOverlay.onSelectionChange = { [weak self] id in
             self?.onSelectionChange?(id)
+        }
+        annotationOverlay.onNextStepNumberChange = { [weak self] num in
+            self?.onNextStepNumberChange?(num)
         }
         annotationOverlay.onPanDrag = { [weak self] prevScreen, currScreen in
             self?.panBy(deltaX: currScreen.x - prevScreen.x, deltaY: currScreen.y - prevScreen.y)
@@ -824,6 +1021,10 @@ final class ImageCanvasView: NSView {
         annotationOverlay.strokeScale = scale
     }
 
+    func setNextStepNumber(_ number: Int) {
+        annotationOverlay.nextStepNumber = max(0, min(999, number))
+    }
+
     func setAnnotations(_ items: [ImageAnnotation]) {
         annotationOverlay.annotations = items
     }
@@ -834,6 +1035,10 @@ final class ImageCanvasView: NSView {
 
     func commitActiveTextIfNeeded() {
         annotationOverlay.commitTextFieldIfNeeded()
+    }
+
+    func cancelActiveTextIfNeeded() {
+        annotationOverlay.cancelTextFieldIfNeeded()
     }
 
     func setRotation(quarterTurns: Int) {

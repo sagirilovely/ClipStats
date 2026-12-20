@@ -71,6 +71,7 @@ final class PinnedImageWindowController: NSObject, NSWindowDelegate {
         canvas.frame = CGRect(origin: .zero, size: initialScreenRect.size)
         canvas.autoresizingMask = [.width, .height]
         self.canvasView = canvas
+        self.toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
 
         super.init()
 
@@ -152,6 +153,11 @@ final class PinnedImageWindowController: NSObject, NSWindowDelegate {
         canvasView.onRotateRequested = { [weak self] in self?.rotate90CW() }
         canvasView.onToggleAnnotateRequested = { [weak self] in self?.toggleAnnotationMode() }
         canvasView.onCloseRequested = { [weak self] in self?.close() }
+        canvasView.onToolbarNeedsReposition = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                self?.repositionToolbar()
+            }
+        }
         canvasView.onEscape = { [weak self] in
             guard let self else { return }
             if self.isAnnotating {
@@ -173,8 +179,17 @@ final class PinnedImageWindowController: NSObject, NSWindowDelegate {
                 self?.repositionToolbar()
             }
         }
-        toolbarModel.onColorChange = { [weak self] _ in
-            self?.canvasView.syncActiveTextFieldColor()
+        toolbarModel.onColorChange = { [weak self] hex in
+            self?.canvasView.applyColorToSelection(hex)
+        }
+        toolbarModel.onStrokeChange = { [weak self] _ in
+            self?.canvasView.applyStrokeScaleToSelection()
+        }
+        toolbarModel.onStepNumberAdjusted = { [weak self] newVal in
+            self?.canvasView.applyStepNumber(newVal)
+        }
+        toolbarModel.onDeleteSelected = { [weak self] in
+            self?.canvasView.deleteSelectedAnnotation()
         }
         toolbarModel.onUndo = { [weak self] in self?.canvasView.performUndo() }
         toolbarModel.onRedo = { [weak self] in self?.canvasView.performRedo() }
@@ -330,10 +345,13 @@ final class PinnedImageWindowController: NSObject, NSWindowDelegate {
         if enabled && isCollapsed {
             toggleCollapse()
         }
+        // 退出标注时先提交未结束的文本输入，再置 isAnnotating = false 清空选中态，避免提交时重新选中残留
+        if !enabled {
+            canvasView.commitTextFieldIfNeeded()
+        }
         isAnnotating = enabled
         canvasView.isAnnotating = enabled
         if !enabled {
-            canvasView.commitTextFieldIfNeeded()
             toolbarModel.activeTool = .none
             detachToolbar()
             showTransientBadge("已退出标注")
@@ -598,7 +616,7 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
     var isAnnotating: Bool = false {
         didSet {
             if !isAnnotating {
-                selectedAnnotationID = nil
+                selectAnnotation(nil)
                 draftAnnotation = nil
             }
             window?.invalidateCursorRects(for: self)
@@ -609,6 +627,12 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         didSet { needsDisplay = true }
     }
 
+    private enum InlineEditKind {
+        case newText(imageOrigin: CGPoint)
+        case editText(id: UUID)
+        case editStepNumber(id: UUID)
+    }
+
     private var draftAnnotation: ImageAnnotation?
     private var selectedAnnotationID: UUID?
     private var undoStack: [[ImageAnnotation]] = []
@@ -617,12 +641,15 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
     private var isDraggingWindow = false
     private var lastDragScreenPoint: CGPoint = .zero
     private var isDraggingAnnotation = false
+    private var resizingHandle: AnnotationEditHandle?
+    private var resizeInitialAnnotation: ImageAnnotation?
+    private var didResizeAnnotation = false
     private var dragOriginImage: CGPoint = .zero
     private var dragSnapshot: [ImageAnnotation] = []
     private var didMoveAnnotation = false
 
     private var activeTextField: NSTextField?
-    private var activeTextOriginImage: CGPoint = .zero
+    private var activeInlineEdit: InlineEditKind?
 
     var onDragWindow: ((CGPoint) -> Void)?
     var onDoubleClick: (() -> Void)?
@@ -634,6 +661,7 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
     var onResetZoomRequested: (() -> Void)?
     var onRotateRequested: (() -> Void)?
     var onToggleAnnotateRequested: (() -> Void)?
+    var onToolbarNeedsReposition: (() -> Void)?
     var onCloseRequested: (() -> Void)?
     var onEscape: (() -> Void)?
 
@@ -660,7 +688,101 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { nil }
 
     func clearSelection() {
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        needsDisplay = true
+    }
+
+    private func selectAnnotation(_ id: UUID?) {
+        let hadBar = toolbarModel.showsSecondaryBar
+        let hadStep = toolbarModel.selectedStepNumber != nil
+        let hadSelected = toolbarModel.hasSelectedAnnotation
+        let hadColor = toolbarModel.showsColorPicker
+        selectedAnnotationID = id
+        toolbarModel.hasSelectedAnnotation = (id != nil)
+        if let id, let item = annotations.first(where: { $0.id == id }) {
+            if case .step(_, _, let num, _) = item.kind {
+                toolbarModel.selectedStepNumber = num
+            } else {
+                toolbarModel.selectedStepNumber = nil
+            }
+            toolbarModel.selectedAnnotationSupportsColor = item.supportsColor
+            if item.supportsColor {
+                toolbarModel.activeColorHex = item.colorHex
+            }
+        } else {
+            toolbarModel.selectedStepNumber = nil
+            toolbarModel.selectedAnnotationSupportsColor = true
+        }
+        if hadBar != toolbarModel.showsSecondaryBar
+            || hadStep != (toolbarModel.selectedStepNumber != nil)
+            || hadSelected != toolbarModel.hasSelectedAnnotation
+            || hadColor != toolbarModel.showsColorPicker {
+            onToolbarNeedsReposition?()
+        }
+    }
+
+    func applyColorToSelection(_ hex: UInt32) {
+        syncActiveTextFieldColor()
+        if let sel = selectedAnnotationID,
+           let idx = annotations.firstIndex(where: { $0.id == sel }),
+           annotations[idx].supportsColor,
+           annotations[idx].colorHex != hex {
+            pushUndoSnapshot()
+            annotations[idx].colorHex = hex
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+        }
+    }
+
+    func applyStrokeScaleToSelection() {
+        if let sel = selectedAnnotationID,
+           let idx = annotations.firstIndex(where: { $0.id == sel }) {
+            var updated = annotations[idx]
+            updated.applyStrokeScale(
+                lineWidth: 2.6 * backingScale * toolbarModel.strokeScale,
+                fontSize: 15.0 * backingScale * toolbarModel.strokeScale,
+                stepRadius: 11.5 * backingScale * toolbarModel.strokeScale,
+                mosaicBlock: 8.0 * backingScale * toolbarModel.strokeScale,
+                blurRadius: 9.0 * backingScale * toolbarModel.strokeScale
+            )
+            guard updated != annotations[idx] else { return }
+            pushUndoSnapshot()
+            annotations[idx] = updated
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+        }
+    }
+
+    func applyStepNumber(_ newVal: Int) {
+        cancelTextFieldIfNeeded()
+        let clamped = max(0, min(999, newVal))
+        if let sel = selectedAnnotationID,
+           let idx = annotations.firstIndex(where: { $0.id == sel }),
+           case .step(_, _, let oldNum, _) = annotations[idx].kind {
+            guard oldNum != clamped else { return }
+            pushUndoSnapshot()
+            annotations[idx].updateStepNumber(clamped)
+            toolbarModel.selectedStepNumber = clamped
+            toolbarModel.nextStepNumber = min(999, clamped + 1)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+        } else {
+            toolbarModel.nextStepNumber = clamped
+        }
+    }
+
+    func deleteSelectedAnnotation() {
+        cancelTextFieldIfNeeded()
+        guard let sel = selectedAnnotationID else { return }
+        pushUndoSnapshot()
+        annotations.removeAll { $0.id == sel }
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
+        redoStack.removeAll()
+        syncUndoState()
         needsDisplay = true
     }
 
@@ -707,6 +829,16 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         pt.applying(imageToViewTransform().inverted())
     }
 
+    private func imageToView(_ pt: CGPoint) -> CGPoint {
+        pt.applying(imageToViewTransform())
+    }
+
+    private func handlePixelScale() -> CGFloat {
+        let t = imageToViewTransform()
+        let viewScale = max(0.05, hypot(t.a, t.b))
+        return 1.0 / viewScale
+    }
+
     // MARK: - 绘制
 
     override func draw(_ dirtyRect: NSRect) {
@@ -740,6 +872,7 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
                 ImageAnnotationRenderer.draw(
                     annotations: all,
                     selectedID: isAnnotating ? selectedAnnotationID : nil,
+                    handlePixelScale: handlePixelScale(),
                     in: ctx,
                     imageSize: imageSize,
                     sourceImage: baseImage
@@ -881,64 +1014,105 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
 
         let viewPt = convert(event.locationInWindow, from: nil)
 
-        // 正在贴图二次标注
-        if isAnnotating && !isCollapsedThumbnail && toolbarModel.activeTool != .none {
-            let imgPt = viewToImage(viewPt)
-            if toolbarModel.activeTool == .text {
-                beginTextInput(atViewPoint: viewPt, imageOrigin: imgPt)
-                return
-            }
-            dragOriginImage = imgPt
-            let lw = 2.6 * backingScale * toolbarModel.strokeScale
-            switch toolbarModel.activeTool {
-            case .arrow:
-                draftAnnotation = ImageAnnotation(kind: .arrow(start: imgPt, end: imgPt),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .rectangle:
-                draftAnnotation = ImageAnnotation(kind: .rectangle(rect: CGRect(origin: imgPt, size: .zero)),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .ellipse:
-                draftAnnotation = ImageAnnotation(kind: .ellipse(rect: CGRect(origin: imgPt, size: .zero)),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .freehand:
-                draftAnnotation = ImageAnnotation(kind: .freehand(points: [imgPt], isHighlighter: false),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .highlighter:
-                draftAnnotation = ImageAnnotation(kind: .freehand(points: [imgPt], isHighlighter: true),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .mosaic:
-                let block = 8.0 * backingScale * toolbarModel.strokeScale
-                draftAnnotation = ImageAnnotation(kind: .mosaic(rect: CGRect(origin: imgPt, size: .zero), blockSize: block),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .blur:
-                let radius = 9.0 * backingScale * toolbarModel.strokeScale
-                draftAnnotation = ImageAnnotation(kind: .blur(rect: CGRect(origin: imgPt, size: .zero), radius: radius),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .step:
-                let radius = 11.5 * backingScale * toolbarModel.strokeScale
-                let nextNum = ImageAnnotation.nextStepNumber(in: annotations)
-                draftAnnotation = ImageAnnotation(kind: .step(center: imgPt, pointer: nil, number: nextNum, radius: radius),
-                                                  colorHex: toolbarModel.activeColorHex, lineWidth: lw)
-            case .none, .text:
-                break
-            }
-            needsDisplay = true
-            return
-        }
-
-        // 标注模式下 tool == .none：点中已有标注则拖动标注
+        // 正在贴图二次标注（优先手柄缩放 / 双击改序号或文字 / 拖边框移动 / 空白处新画）
         if isAnnotating && !isCollapsedThumbnail {
             let imgPt = viewToImage(viewPt)
-            if let hit = annotations.last(where: { $0.boundingBox.contains(imgPt) }) {
-                selectedAnnotationID = hit.id
+            let pScale = handlePixelScale()
+
+            // 1) 当前选中标注的控制手柄
+            if let sel = selectedAnnotationID,
+               let item = annotations.first(where: { $0.id == sel }),
+               let handle = item.hitTestHandle(at: imgPt, tolerance: 10 * pScale) {
+                resizingHandle = handle
+                resizeInitialAnnotation = item
+                dragSnapshot = annotations
+                didResizeAnnotation = false
+                needsDisplay = true
+                return
+            }
+
+            // 2) 双击已有序号或文字标注（限定 .step/.text，防止被空心框遮挡）→ 就地修改数字或文本
+            if event.clickCount == 2,
+               let hit = annotations.last(where: { item in
+                   switch item.kind {
+                   case .step, .text:
+                       return item.hitTestBody(at: imgPt, tolerance: 8 * pScale, hollowInterior: false)
+                   default:
+                       return false
+                   }
+               }) {
+                if case .step(let center, _, let number, _) = hit.kind {
+                    selectAnnotation(hit.id)
+                    beginStepNumberInput(for: hit.id, currentNumber: number, atViewPoint: imageToView(center))
+                    return
+                }
+                if case .text(_, let text, let fontSize) = hit.kind {
+                    selectAnnotation(hit.id)
+                    let box = hit.boundingBox
+                    beginEditExistingText(for: hit.id, currentText: text, fontSize: fontSize,
+                                          centeredAtViewPoint: imageToView(CGPoint(x: box.midX, y: box.midY)))
+                    return
+                }
+            }
+
+            // 3) 命中已有标注边框/主体 → 选中并直接移动
+            if let hit = annotations.last(where: { $0.hitTestBody(at: imgPt, tolerance: 7 * pScale, hollowInterior: true) }) {
+                selectAnnotation(hit.id)
                 isDraggingAnnotation = true
                 dragOriginImage = imgPt
                 dragSnapshot = annotations
                 didMoveAnnotation = false
+                NSCursor.closedHand.set()
                 needsDisplay = true
                 return
             }
-            selectedAnnotationID = nil
+
+            // 4) 若激活了绘制工具 → 绘制新标注
+            if toolbarModel.activeTool != .none {
+                selectAnnotation(nil)
+                if toolbarModel.activeTool == .text {
+                    beginTextInput(atViewPoint: viewPt, imageOrigin: imgPt)
+                    return
+                }
+                dragOriginImage = imgPt
+                let lw = 2.6 * backingScale * toolbarModel.strokeScale
+                switch toolbarModel.activeTool {
+                case .arrow:
+                    draftAnnotation = ImageAnnotation(kind: .arrow(start: imgPt, end: imgPt),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .rectangle:
+                    draftAnnotation = ImageAnnotation(kind: .rectangle(rect: CGRect(origin: imgPt, size: .zero)),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .ellipse:
+                    draftAnnotation = ImageAnnotation(kind: .ellipse(rect: CGRect(origin: imgPt, size: .zero)),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .freehand:
+                    draftAnnotation = ImageAnnotation(kind: .freehand(points: [imgPt], isHighlighter: false),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .highlighter:
+                    draftAnnotation = ImageAnnotation(kind: .freehand(points: [imgPt], isHighlighter: true),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .mosaic:
+                    let block = 8.0 * backingScale * toolbarModel.strokeScale
+                    draftAnnotation = ImageAnnotation(kind: .mosaic(rect: CGRect(origin: imgPt, size: .zero), blockSize: block),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .blur:
+                    let radius = 9.0 * backingScale * toolbarModel.strokeScale
+                    draftAnnotation = ImageAnnotation(kind: .blur(rect: CGRect(origin: imgPt, size: .zero), radius: radius),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .step:
+                    let radius = 11.5 * backingScale * toolbarModel.strokeScale
+                    let nextNum = toolbarModel.nextStepNumber
+                    draftAnnotation = ImageAnnotation(kind: .step(center: imgPt, pointer: nil, number: nextNum, radius: radius),
+                                                      colorHex: toolbarModel.activeColorHex, lineWidth: lw)
+                case .none, .text:
+                    break
+                }
+                needsDisplay = true
+                return
+            }
+
+            selectAnnotation(nil)
             needsDisplay = true
         }
 
@@ -963,6 +1137,14 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
 
         let viewPt = convert(event.locationInWindow, from: nil)
         let imgPt = viewToImage(viewPt)
+
+        if let handle = resizingHandle, let initial = resizeInitialAnnotation, let sel = selectedAnnotationID,
+           let idx = annotations.firstIndex(where: { $0.id == sel }) {
+            annotations[idx].applyHandleDrag(handle, to: imgPt, initial: initial, shiftHeld: event.modifierFlags.contains(.shift))
+            didResizeAnnotation = true
+            needsDisplay = true
+            return
+        }
 
         if isDraggingAnnotation, let sel = selectedAnnotationID,
            let idx = annotations.firstIndex(where: { $0.id == sel }) {
@@ -1016,24 +1198,39 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
+        if resizingHandle != nil {
+            resizingHandle = nil
+            resizeInitialAnnotation = nil
+            if didResizeAnnotation {
+                pushUndoSnapshot(dragSnapshot)
+                redoStack.removeAll()
+                syncUndoState()
+            }
+            didResizeAnnotation = false
+            return
+        }
+
         if isDraggingAnnotation {
             isDraggingAnnotation = false
             if didMoveAnnotation {
-                undoStack.append(dragSnapshot)
-                if undoStack.count > 50 { undoStack.removeFirst() }
+                pushUndoSnapshot(dragSnapshot)
                 redoStack.removeAll()
                 syncUndoState()
             }
             didMoveAnnotation = false
+            window?.invalidateCursorRects(for: self)
             return
         }
 
         guard let finished = draftAnnotation else { return }
         draftAnnotation = nil
         if isMeaningful(finished) {
-            undoStack.append(annotations)
-            if undoStack.count > 50 { undoStack.removeFirst() }
+            pushUndoSnapshot()
             annotations.append(finished)
+            selectAnnotation(finished.id)
+            if case .step(_, _, let placedNum, _) = finished.kind {
+                toolbarModel.nextStepNumber = min(999, placedNum + 1)
+            }
             redoStack.removeAll()
             syncUndoState()
         }
@@ -1104,13 +1301,8 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
             onToggleAnnotateRequested?()
             return true
         }
-        if (code == 51 || code == 117), let sel = selectedAnnotationID {
-            pushUndoSnapshot()
-            annotations.removeAll { $0.id == sel }
-            selectedAnnotationID = nil
-            redoStack.removeAll()
-            syncUndoState()
-            needsDisplay = true
+        if isAnnotating, (code == 51 || code == 117), selectedAnnotationID != nil {
+            deleteSelectedAnnotation()
             return true
         }
 
@@ -1127,7 +1319,8 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(annotations)
         annotations = prev
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
         syncUndoState()
         needsDisplay = true
     }
@@ -1137,7 +1330,8 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(annotations)
         annotations = next
-        selectedAnnotationID = nil
+        selectAnnotation(nil)
+        toolbarModel.nextStepNumber = ImageAnnotation.nextStepNumber(in: annotations)
         syncUndoState()
         needsDisplay = true
     }
@@ -1147,7 +1341,7 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         toolbarModel.canRedo = !redoStack.isEmpty
     }
 
-    // MARK: - 文字标注输入
+    // MARK: - 文字与序号就地输入/编辑
 
     private func beginTextInput(atViewPoint viewPoint: CGPoint, imageOrigin: CGPoint) {
         commitTextFieldIfNeeded()
@@ -1177,32 +1371,115 @@ private final class PinnedImageCanvasView: NSView, NSTextFieldDelegate {
         addSubview(field)
         window?.makeFirstResponder(field)
         activeTextField = field
-        activeTextOriginImage = imageOrigin
+        activeInlineEdit = .newText(imageOrigin: viewToImage(CGPoint(x: x + 4, y: y + 4)))
+    }
+
+    private func beginEditExistingText(for id: UUID, currentText: String, fontSize imgFontSize: CGFloat, centeredAtViewPoint centerPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let t = imageToViewTransform()
+        let viewScale = hypot(t.a, t.b)
+        let screenFontSize = min(max(12, imgFontSize * viewScale), 30)
+
+        let fieldW = min(220, max(56, bounds.width - 12))
+        let fieldH = min(bounds.height - 8, screenFontSize * 1.55 + 8)
+        let x = min(max(6, centerPoint.x - fieldW * 0.5), max(6, bounds.width - fieldW - 6))
+        let y = min(max(4, centerPoint.y - fieldH * 0.5), max(4, bounds.height - fieldH - 4))
+
+        let colorHex = annotations.first(where: { $0.id == id })?.colorHex ?? toolbarModel.activeColorHex
+        let sample = ImageAnnotation(kind: .text(origin: .zero, text: currentText, fontSize: imgFontSize), colorHex: colorHex)
+        let field = NSTextField(frame: CGRect(x: x, y: y, width: fieldW, height: fieldH))
+        field.stringValue = currentText
+        field.font = NSFont.systemFont(ofSize: screenFontSize, weight: .semibold)
+        field.textColor = sample.nsColor
+        field.backgroundColor = sample.isLightColor
+            ? NSColor.black.withAlphaComponent(0.76)
+            : NSColor.white.withAlphaComponent(0.90)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editText(id: id)
+    }
+
+    private func beginStepNumberInput(for id: UUID, currentNumber: Int, atViewPoint viewPoint: CGPoint) {
+        commitTextFieldIfNeeded()
+        let fieldW: CGFloat = min(62, max(42, bounds.width - 8))
+        let fieldH: CGFloat = min(28, max(22, bounds.height - 8))
+        let x = min(max(4, viewPoint.x - fieldW * 0.5), max(4, bounds.width - fieldW - 4))
+        let y = min(max(4, viewPoint.y - fieldH * 0.5), max(4, bounds.height - fieldH - 4))
+
+        let field = NSTextField(frame: CGRect(x: x, y: y, width: fieldW, height: fieldH))
+        field.stringValue = "\(currentNumber)"
+        field.alignment = .center
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.delegate = self
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        activeTextField = field
+        activeInlineEdit = .editStepNumber(id: id)
     }
 
     func commitTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
+        let editKind = activeInlineEdit
         activeTextField = nil
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeInlineEdit = nil
+        let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
-        guard !text.isEmpty else { return }
-        pushUndoSnapshot()
-        let imgFontSize = 15.0 * backingScale * toolbarModel.strokeScale
-        let item = ImageAnnotation(
-            kind: .text(origin: activeTextOriginImage, text: text, fontSize: imgFontSize),
-            colorHex: toolbarModel.activeColorHex,
-            lineWidth: 2.6 * backingScale * toolbarModel.strokeScale
-        )
-        annotations.append(item)
-        redoStack.removeAll()
-        syncUndoState()
-        needsDisplay = true
+        guard let editKind else { return }
+
+        switch editKind {
+        case .newText(let imageOrigin):
+            guard !raw.isEmpty else { return }
+            pushUndoSnapshot()
+            let imgFontSize = 15.0 * backingScale * toolbarModel.strokeScale
+            let item = ImageAnnotation(
+                kind: .text(origin: imageOrigin, text: raw, fontSize: imgFontSize),
+                colorHex: toolbarModel.activeColorHex,
+                lineWidth: 2.6 * backingScale * toolbarModel.strokeScale
+            )
+            annotations.append(item)
+            selectAnnotation(item.id)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+
+        case .editText(let id):
+            guard !raw.isEmpty, let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            if case .text(_, let oldText, _) = annotations[idx].kind, oldText == raw { return }
+            pushUndoSnapshot()
+            annotations[idx].updateText(raw)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+
+        case .editStepNumber(let id):
+            guard let num = Int(raw), let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+            let clamped = max(0, min(999, num))
+            if case .step(_, _, let oldNum, _) = annotations[idx].kind, oldNum == clamped { return }
+            pushUndoSnapshot()
+            annotations[idx].updateStepNumber(clamped)
+            toolbarModel.selectedStepNumber = clamped
+            toolbarModel.nextStepNumber = min(999, clamped + 1)
+            redoStack.removeAll()
+            syncUndoState()
+            needsDisplay = true
+        }
     }
 
     func cancelTextFieldIfNeeded() {
         guard let field = activeTextField else { return }
         activeTextField = nil
+        activeInlineEdit = nil
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
     }
@@ -1232,6 +1509,22 @@ private struct PinAnnotationToolbarView: View {
     var body: some View {
         VStack(alignment: .center, spacing: 6) {
             HStack(spacing: 4) {
+                Button {
+                    model.activeTool = .none
+                    model.onToolChange?(.none)
+                } label: {
+                    Image(systemName: "cursorarrow")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(model.activeTool == .none ? Color.white : Color.primary)
+                        .frame(width: 25, height: 25)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(model.activeTool == .none ? Color.accentColor : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("选择/移动/缩放标注")
+
                 ForEach(ScreenshotToolbarModel.screenshotTools) { tool in
                     let active = model.activeTool == tool
                     Button {
@@ -1312,9 +1605,9 @@ private struct PinAnnotationToolbarView: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
             .shadow(color: .black.opacity(0.24), radius: 12, y: 4)
 
-            if model.activeTool != .none {
+            if model.showsSecondaryBar {
                 HStack(spacing: 8) {
-                    if model.activeTool != .mosaic && model.activeTool != .blur {
+                    if model.showsColorPicker {
                         HStack(spacing: 5) {
                             ForEach(ImageAnnotationColor.presets) { preset in
                                 Button {
@@ -1343,6 +1636,23 @@ private struct PinAnnotationToolbarView: View {
                         pinStrokeDot(1.0, 8.5, "中")
                         pinStrokeDot(1.55, 11, "粗")
                     }
+
+                    if model.activeTool == .step || model.selectedStepNumber != nil {
+                        Rectangle().fill(Color.primary.opacity(0.14)).frame(width: 1, height: 14)
+                        pinStepStepper
+                    }
+
+                    if model.hasSelectedAnnotation {
+                        Rectangle().fill(Color.primary.opacity(0.14)).frame(width: 1, height: 14)
+                        Button { model.onDeleteSelected?() } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.red)
+                                .frame(width: 20, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("删除选中标注 (⌫)")
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
@@ -1352,6 +1662,38 @@ private struct PinAnnotationToolbarView: View {
             }
         }
         .fixedSize()
+    }
+
+    private var pinStepStepper: some View {
+        let value = model.selectedStepNumber ?? model.nextStepNumber
+        return HStack(spacing: 4) {
+            Text(model.selectedStepNumber != nil ? "序号" : "下一")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Button { model.onStepNumberAdjusted?(max(0, value - 1)) } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 17, height: 17)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(value <= 0)
+
+            Text("\(value)")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .frame(minWidth: 20)
+
+            Button { model.onStepNumberAdjusted?(min(999, value + 1)) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 17, height: 17)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(value >= 999)
+        }
     }
 
     private func pinStrokeDot(_ scale: CGFloat, _ diameter: CGFloat, _ label: String) -> some View {

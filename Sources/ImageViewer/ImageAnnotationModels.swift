@@ -80,6 +80,13 @@ struct ImageAnnotationColor: Equatable, Hashable, Identifiable {
     ]
 }
 
+/// 选中标注的交互控制手柄类型（截图、贴图、图片查看器三方共用）
+enum AnnotationEditHandle: Equatable, Hashable {
+    case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+    case arrowStart, arrowEnd
+    case stepPointer, stepRadius
+}
+
 /// 单个矢量标注。所有坐标统一采用「原图未旋转、左上角为原点」的像素坐标（与缩放无关）。
 struct ImageAnnotation: Identifiable, Equatable {
     enum Kind: Equatable {
@@ -94,7 +101,7 @@ struct ImageAnnotation: Identifiable, Equatable {
         case blur(rect: CGRect, radius: CGFloat)
     }
 
-    /// 计算下一个自动递增的序号值（取现有最大序号 + 1，没有则从 1 开始）
+    /// 计算下一个自动递增的序号值（取现有最大序号 + 1，没有则从 1 开始，封顶 999）
     static func nextStepNumber(in annotations: [ImageAnnotation]) -> Int {
         var maxNum = 0
         for item in annotations {
@@ -102,7 +109,14 @@ struct ImageAnnotation: Identifiable, Equatable {
                 maxNum = max(maxNum, n)
             }
         }
-        return maxNum + 1
+        return min(999, maxNum + 1)
+    }
+
+    var supportsColor: Bool {
+        switch kind {
+        case .mosaic, .blur: return false
+        default: return true
+        }
     }
 
     let id: UUID
@@ -191,6 +205,281 @@ struct ImageAnnotation: Identifiable, Equatable {
         case .blur(let r, let radius):
             kind = .blur(rect: r.offsetBy(dx: dx, dy: dy), radius: radius)
         }
+    }
+
+    /// 返回当前标注的可拖拽编辑手柄列表（原图像素坐标系）
+    func editHandles() -> [(handle: AnnotationEditHandle, point: CGPoint)] {
+        switch kind {
+        case .rectangle(let r), .ellipse(let r), .mosaic(let r, _), .blur(let r, _):
+            let s = r.standardized
+            return [
+                (.topLeft, CGPoint(x: s.minX, y: s.minY)),
+                (.top, CGPoint(x: s.midX, y: s.minY)),
+                (.topRight, CGPoint(x: s.maxX, y: s.minY)),
+                (.right, CGPoint(x: s.maxX, y: s.midY)),
+                (.bottomRight, CGPoint(x: s.maxX, y: s.maxY)),
+                (.bottom, CGPoint(x: s.midX, y: s.maxY)),
+                (.bottomLeft, CGPoint(x: s.minX, y: s.maxY)),
+                (.left, CGPoint(x: s.minX, y: s.midY)),
+            ]
+        case .arrow(let start, let end):
+            return [(.arrowStart, start), (.arrowEnd, end)]
+        case .step(let center, let pointer, _, let radius):
+            let rimPt = CGPoint(x: center.x + radius * 0.7071, y: center.y + radius * 0.7071)
+            if let pointer {
+                return [(.stepPointer, pointer), (.stepRadius, rimPt)]
+            }
+            return [(.stepRadius, rimPt)]
+        case .freehand(let pts, _):
+            guard let s = freehandSelectionBox(pts) else { return [] }
+            return [
+                (.topLeft, CGPoint(x: s.minX, y: s.minY)),
+                (.topRight, CGPoint(x: s.maxX, y: s.minY)),
+                (.bottomRight, CGPoint(x: s.maxX, y: s.maxY)),
+                (.bottomLeft, CGPoint(x: s.minX, y: s.maxY)),
+            ]
+        case .text:
+            let box = boundingBox
+            return [(.bottomRight, CGPoint(x: box.maxX, y: box.maxY))]
+        }
+    }
+
+    /// 命中检测控制手柄（tolerance 为原图像素容差）
+    func hitTestHandle(at point: CGPoint, tolerance: CGFloat) -> AnnotationEditHandle? {
+        for entry in editHandles() {
+            if hypot(point.x - entry.point.x, point.y - entry.point.y) <= tolerance {
+                return entry.handle
+            }
+        }
+        return nil
+    }
+
+    /// 精准主体命中检测。`hollowInterior == true` 时矩形/椭圆仅命中边框，方便用户在空心框内继续画新框。
+    func hitTestBody(at point: CGPoint, tolerance: CGFloat, hollowInterior: Bool) -> Bool {
+        let tol = max(tolerance, lineWidth * 1.4)
+        switch kind {
+        case .rectangle(let r):
+            let s = r.standardized
+            let outer = s.insetBy(dx: -tol, dy: -tol)
+            guard outer.contains(point) else { return false }
+            if hollowInterior && s.width > tol * 2.4 && s.height > tol * 2.4 {
+                let inner = s.insetBy(dx: tol, dy: tol)
+                return !inner.contains(point)
+            }
+            return true
+
+        case .ellipse(let r):
+            let s = r.standardized
+            let rx = max(1, s.width * 0.5)
+            let ry = max(1, s.height * 0.5)
+            let nx = (point.x - s.midX) / rx
+            let ny = (point.y - s.midY) / ry
+            let normDist = hypot(nx, ny)
+            let band = tol / max(1, min(rx, ry))
+            if hollowInterior && min(rx, ry) > tol * 1.3 {
+                return abs(normDist - 1.0) <= band
+            }
+            return normDist <= 1.0 + band
+
+        case .arrow(let s, let e):
+            return Self.distanceToSegment(point, a: s, b: e) <= max(tol, lineWidth * 1.8)
+
+        case .freehand(let pts, let hl):
+            guard pts.count >= 2 else { return false }
+            let strokeTol = max(tol, lineWidth * (hl ? 2.2 : 1.5))
+            for i in 1..<pts.count {
+                if Self.distanceToSegment(point, a: pts[i - 1], b: pts[i]) <= strokeTol {
+                    return true
+                }
+            }
+            return false
+
+        case .step(let center, let pointer, _, let radius):
+            if hypot(point.x - center.x, point.y - center.y) <= radius + tol * 0.7 {
+                return true
+            }
+            if let pointer, Self.distanceToSegment(point, a: center, b: pointer) <= tol {
+                return true
+            }
+            return false
+
+        case .text:
+            return boundingBox.insetBy(dx: -tol * 0.35, dy: -tol * 0.35).contains(point)
+
+        case .mosaic(let r, _), .blur(let r, _):
+            let s = r.standardized
+            let outer = s.insetBy(dx: -tol, dy: -tol)
+            guard outer.contains(point) else { return false }
+            if hollowInterior && s.width > tol * 2.4 && s.height > tol * 2.4 {
+                return !s.insetBy(dx: tol, dy: tol).contains(point)
+            }
+            return true
+        }
+    }
+
+    /// 无累积误差的手柄拖拽缩放/变形（每次基于拖拽起点快照 `initial` 重新计算）
+    mutating func applyHandleDrag(_ handle: AnnotationEditHandle,
+                                  to point: CGPoint,
+                                  initial: ImageAnnotation,
+                                  shiftHeld: Bool) {
+        switch initial.kind {
+        case .rectangle(let r):
+            kind = .rectangle(rect: Self.resizedRect(r.standardized, handle: handle, to: point, keepSquare: shiftHeld))
+        case .ellipse(let r):
+            kind = .ellipse(rect: Self.resizedRect(r.standardized, handle: handle, to: point, keepSquare: shiftHeld))
+        case .mosaic(let r, let block):
+            kind = .mosaic(rect: Self.resizedRect(r.standardized, handle: handle, to: point, keepSquare: shiftHeld), blockSize: block)
+        case .blur(let r, let radius):
+            kind = .blur(rect: Self.resizedRect(r.standardized, handle: handle, to: point, keepSquare: shiftHeld), radius: radius)
+
+        case .arrow(let s, let e):
+            if handle == .arrowStart {
+                let target = shiftHeld ? Self.snapAngle45(from: e, to: point) : point
+                kind = .arrow(start: target, end: e)
+            } else if handle == .arrowEnd {
+                let target = shiftHeld ? Self.snapAngle45(from: s, to: point) : point
+                kind = .arrow(start: s, end: target)
+            }
+
+        case .step(let center, let pointer, let number, let radius):
+            if handle == .stepPointer {
+                let dist = hypot(point.x - center.x, point.y - center.y)
+                kind = .step(center: center, pointer: dist > radius * 1.15 ? point : nil, number: number, radius: radius)
+            } else if handle == .stepRadius {
+                let maxRadius = max(240, radius * 4)
+                let newRadius = min(max(hypot(point.x - center.x, point.y - center.y), 9), maxRadius)
+                kind = .step(center: center, pointer: pointer, number: number, radius: newRadius)
+            }
+
+        case .freehand(let pts, let hl):
+            guard let origRaw = Self.rawPointsBounds(pts),
+                  let origBox = initial.freehandSelectionBox(pts) else { return }
+            let pad = max(4, initial.lineWidth * 0.6)
+            let nextBox = Self.resizedRect(origBox, handle: handle, to: point, keepSquare: false)
+            let targetRaw = CGRect(
+                x: nextBox.minX + pad,
+                y: nextBox.minY + pad,
+                width: max(1, nextBox.width - pad * 2),
+                height: max(1, nextBox.height - pad * 2)
+            )
+            let sx: CGFloat = origRaw.width >= 1 ? (targetRaw.width / origRaw.width) : 1
+            let sy: CGFloat = origRaw.height >= 1 ? (targetRaw.height / origRaw.height) : 1
+            let scaled = pts.map { p in
+                CGPoint(
+                    x: origRaw.width >= 1 ? (targetRaw.minX + (p.x - origRaw.minX) * sx) : targetRaw.midX,
+                    y: origRaw.height >= 1 ? (targetRaw.minY + (p.y - origRaw.minY) * sy) : targetRaw.midY
+                )
+            }
+            kind = .freehand(points: scaled, isHighlighter: hl)
+
+        case .text(let origin, let text, let fontSize):
+            guard handle == .bottomRight else { return }
+            let initialBox = initial.boundingBox
+            let origDiag = max(12, hypot(initialBox.width, initialBox.height))
+            let dx = max(8, point.x - initialBox.minX)
+            let dy = max(8, point.y - initialBox.minY)
+            let ratio = hypot(dx, dy) / origDiag
+            let maxFont = max(320, fontSize * 4)
+            let newFontSize = min(max(fontSize * ratio, 10), maxFont)
+            kind = .text(origin: origin, text: text, fontSize: newFontSize)
+        }
+    }
+
+    /// 修改序号标记的数字值
+    mutating func updateStepNumber(_ number: Int) {
+        if case .step(let center, let pointer, _, let radius) = kind {
+            kind = .step(center: center, pointer: pointer, number: max(0, min(999, number)), radius: radius)
+        }
+    }
+
+    /// 修改文字标注的文本内容
+    mutating func updateText(_ newText: String) {
+        if case .text(let origin, _, let fontSize) = kind {
+            kind = .text(origin: origin, text: newText, fontSize: fontSize)
+        }
+    }
+
+    /// 按新的粗细比例同步调整当前选中标注的线宽/尺寸
+    mutating func applyStrokeScale(lineWidth newLineWidth: CGFloat, fontSize newFontSize: CGFloat, stepRadius newStepRadius: CGFloat, mosaicBlock: CGFloat, blurRadius: CGFloat) {
+        self.lineWidth = newLineWidth
+        switch kind {
+        case .text(let origin, let text, _):
+            kind = .text(origin: origin, text: text, fontSize: newFontSize)
+        case .step(let center, let pointer, let number, _):
+            kind = .step(center: center, pointer: pointer, number: number, radius: newStepRadius)
+        case .mosaic(let r, _):
+            kind = .mosaic(rect: r, blockSize: mosaicBlock)
+        case .blur(let r, _):
+            kind = .blur(rect: r, radius: blurRadius)
+        default:
+            break
+        }
+    }
+
+    /// 自由画笔统一的选框与手柄外接框（确保虚线框、4 角手柄与拖拽缩放基准完全重合）
+    func freehandSelectionBox(_ pts: [CGPoint]) -> CGRect? {
+        guard let raw = Self.rawPointsBounds(pts), raw.width >= 2 || raw.height >= 2 else { return nil }
+        let pad = max(4, lineWidth * 0.6)
+        return raw.insetBy(dx: -pad, dy: -pad)
+    }
+
+    private static func rawPointsBounds(_ pts: [CGPoint]) -> CGRect? {
+        guard let first = pts.first else { return nil }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in pts {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private static func resizedRect(_ r: CGRect, handle: AnnotationEditHandle, to point: CGPoint, keepSquare: Bool) -> CGRect {
+        var minX = r.minX, maxX = r.maxX, minY = r.minY, maxY = r.maxY
+        switch handle {
+        case .topLeft:     minX = point.x; minY = point.y
+        case .top:         minY = point.y
+        case .topRight:    maxX = point.x; minY = point.y
+        case .right:       maxX = point.x
+        case .bottomRight: maxX = point.x; maxY = point.y
+        case .bottom:      maxY = point.y
+        case .bottomLeft:  minX = point.x; maxY = point.y
+        case .left:        minX = point.x
+        default:           break
+        }
+        if keepSquare {
+            let side = max(4, max(abs(maxX - minX), abs(maxY - minY)))
+            switch handle {
+            case .topLeft:     minX = maxX - side; minY = maxY - side
+            case .topRight:    maxX = minX + side; minY = maxY - side
+            case .bottomRight: maxX = minX + side; maxY = minY + side
+            case .bottomLeft:  minX = maxX - side; maxY = minY + side
+            default: break
+            }
+        }
+        return CGRect(
+            x: min(minX, maxX),
+            y: min(minY, maxY),
+            width: max(4, abs(maxX - minX)),
+            height: max(4, abs(maxY - minY))
+        )
+    }
+
+    private static func snapAngle45(from anchor: CGPoint, to point: CGPoint) -> CGPoint {
+        let dx = point.x - anchor.x
+        let dy = point.y - anchor.y
+        let dist = hypot(dx, dy)
+        let angle = (atan2(dy, dx) / (.pi / 4)).rounded() * (.pi / 4)
+        return CGPoint(x: anchor.x + cos(angle) * dist, y: anchor.y + sin(angle) * dist)
+    }
+
+    private static func distanceToSegment(_ p: CGPoint, a: CGPoint, b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        if lenSq < 0.0001 { return hypot(p.x - a.x, p.y - a.y) }
+        let t = min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+        let proj = CGPoint(x: a.x + t * dx, y: a.y + t * dy)
+        return hypot(p.x - proj.x, p.y - proj.y)
     }
 }
 
@@ -287,8 +576,10 @@ enum ImageAnnotationRenderer {
     }
 
     /// 在「原图左上角为原点」的坐标系中绘制所有标注。
+    /// `handlePixelScale` 表示「1 屏幕点对应的原图像素数」，用于保证选中手柄在任意缩放倍率下保持恒定的屏幕视觉大小。
     static func draw(annotations: [ImageAnnotation],
                      selectedID: UUID? = nil,
+                     handlePixelScale: CGFloat = 1.0,
                      in ctx: CGContext,
                      imageSize: CGSize,
                      sourceImage: CGImage?) {
@@ -377,16 +668,66 @@ enum ImageAnnotationRenderer {
                 break
             }
             ctx.restoreGState()
+        }
 
-            if item.id == selectedID {
-                ctx.saveGState()
-                let box = item.boundingBox
-                ctx.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0))
-                ctx.setLineWidth(max(1.5, item.lineWidth * 0.45))
-                ctx.setLineDash(phase: 0, lengths: [max(6, item.lineWidth * 1.5), max(4, item.lineWidth)])
+        // 第三遍：选中手柄最后置顶绘制，避免被后续叠加的标注遮挡
+        if let selectedID, let selectedItem = annotations.first(where: { $0.id == selectedID }) {
+            drawSelectionHandles(for: selectedItem, handlePixelScale: max(0.25, handlePixelScale), in: ctx)
+        }
+    }
+
+    /// 绘制选中标注的辅助虚线框与可拖拽控制手柄（保持与缩放无关的屏幕恒定尺寸）
+    private static func drawSelectionHandles(for item: ImageAnnotation,
+                                             handlePixelScale: CGFloat,
+                                             in ctx: CGContext) {
+        let s = handlePixelScale
+        ctx.saveGState()
+
+        // 外接辅助虚线框（箭头与序号只需端点/半径手柄，不需要笨重矩形框）
+        switch item.kind {
+        case .rectangle(let r), .ellipse(let r), .mosaic(let r, _), .blur(let r, _):
+            ctx.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85))
+            ctx.setLineWidth(1.2 * s)
+            ctx.setLineDash(phase: 0, lengths: [4.5 * s, 3.0 * s])
+            ctx.stroke(r.standardized)
+        case .freehand(let pts, _):
+            if let box = item.freehandSelectionBox(pts) {
+                ctx.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85))
+                ctx.setLineWidth(1.2 * s)
+                ctx.setLineDash(phase: 0, lengths: [4.5 * s, 3.0 * s])
                 ctx.stroke(box)
-                ctx.restoreGState()
             }
+        case .text:
+            ctx.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85))
+            ctx.setLineWidth(1.2 * s)
+            ctx.setLineDash(phase: 0, lengths: [4.5 * s, 3.0 * s])
+            ctx.stroke(item.boundingBox)
+        case .arrow, .step:
+            break
+        }
+        ctx.restoreGState()
+
+        // 控制手柄圆点
+        let handleRadius = 4.2 * s
+        for entry in item.editHandles() {
+            let dot = CGRect(
+                x: entry.point.x - handleRadius,
+                y: entry.point.y - handleRadius,
+                width: handleRadius * 2,
+                height: handleRadius * 2
+            )
+            ctx.saveGState()
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fillEllipse(in: dot)
+            if entry.handle == .stepRadius {
+                // 序号大小缩放手柄用翠绿色区分于指向箭头手柄
+                ctx.setStrokeColor(CGColor(srgbRed: 0.16, green: 0.72, blue: 0.42, alpha: 1))
+            } else {
+                ctx.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1))
+            }
+            ctx.setLineWidth(1.5 * s)
+            ctx.strokeEllipse(in: dot)
+            ctx.restoreGState()
         }
     }
 
